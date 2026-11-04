@@ -43,8 +43,12 @@ on:
 permissions:
   contents: read
 
+# Parts are joined with `|` and the text parts go through toJSON, which quotes
+# them and escapes any quote or backslash inside. A bare `-` join let workflow
+# `a-1` + PR 2 + resume `r.pdf` collide with workflow `a` + PR 1 + resume
+# `2-r.pdf` (issue #77). RESUME comes last so nothing follows it to shift into.
 concurrency:
-  group: ac-resume-analysis-${{ github.workflow }}-${{ inputs.PR_NUMBER }}-${{ inputs.RESUME }}
+  group: ${{ format('ac-resume-analysis-{0}|{1}|{2}', toJSON(github.workflow), inputs.PR_NUMBER, toJSON(inputs.RESUME)) }}
   cancel-in-progress: true
 
 jobs:
