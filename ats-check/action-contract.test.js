@@ -1,32 +1,37 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
 import { parse } from "yaml";
+import {
+  actionSourceFiles,
+  declaredOutputNames,
+  outputContractProblems,
+  scanSetOutputCalls,
+} from "../test-support/output-contract.js";
 
-// The house standard (see markdown-checks/spellcheck/index.test.js): every
-// output action.yml declares must actually be set by the implementation, or
-// it silently stays empty forever.
+// The house standard (see markdown-checks/spellcheck/index.test.js): the
+// outputs action.yml declares and the outputs the code sets must match in
+// both directions. A declared output nobody sets stays empty forever. A set
+// output nobody declares is a value callers cannot read.
 describe("action.yml <-> index.js output contract", () => {
-  it("sets every output name that action.yml references via steps.*.outputs.*", () => {
+  it("declares every output the code sets, and sets every output action.yml declares", () => {
     const doc = parse(readFileSync(new URL("./action.yml", import.meta.url), "utf-8"));
-    const declaredNames = Object.values(doc.outputs ?? {}).map((output) => {
-      const match = String(output.value).match(/steps\.[\w-]+\.outputs\.([A-Za-z0-9_]+)/);
 
-      if (!match) {
-        throw new Error(`Could not parse an output reference from: ${output.value}`);
-      }
+    expect(declaredOutputNames(doc)).not.toHaveLength(0);
 
-      return match[1];
-    });
+    const scan = scanSetOutputCalls(actionSourceFiles(fileURLToPath(new URL(".", import.meta.url))));
 
-    expect(declaredNames).not.toHaveLength(0);
-
-    const source = readFileSync(new URL("./index.js", import.meta.url), "utf-8");
-    const setNames = new Set(
-      [...source.matchAll(/core\.setOutput\(\s*["']([A-Za-z0-9_]+)["']/g)].map((m) => m[1]),
-    );
-
-    for (const name of declaredNames) {
-      expect(setNames, `index.js never calls core.setOutput("${name}", ...)`).toContain(name);
-    }
+    expect(
+      outputContractProblems({
+        action: "ats-check",
+        doc,
+        scan,
+        internalOutputs: {
+          // The action's own pr-comment step reads it as COMMENT_KEY. It
+          // names the marker per resume, and callers have no use for it.
+          ATS_COMMENT_KEY: "read by the pr-comment step",
+        },
+      }),
+    ).toEqual([]);
   });
 });
