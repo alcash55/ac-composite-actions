@@ -23,6 +23,11 @@ on:
         required: false
         type: number
         default: 70
+      DICTIONARY:
+        description: "Path (relative to the repo root) to a cspell config with the calling repo's own words. Merged with the shared baseline; empty uses the baseline alone."
+        required: false
+        type: string
+        default: ""
     secrets:
       GH_TOKEN:
         description: "The token that identifies the actor who triggered the workflow"
@@ -72,6 +77,7 @@ jobs:
           BRANCH: ${{ inputs.BRANCH }}
           PR_NUMBER: ${{ inputs.PR_NUMBER }}
           COMMENT_KEY: ${{ inputs.RESUME }}
+          DICTIONARY: ${{ inputs.DICTIONARY }}
 
       - name: 🖨️ ATS Check
         id: ats_check

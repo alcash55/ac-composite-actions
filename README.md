@@ -636,6 +636,8 @@ The ATS check posts its own marked comment, named after the `RESUME` file, which
 any step failure, a best-effort "Notify Step Errors" step posts a failure notice linking to the
 failed run. Like the ATS comment it is keyed by `RESUME`, so each PDF in a matrix keeps its own
 notice, and a passing re-run of that PDF removes it.
+`DICTIONARY` (optional) is a path in the calling repo to a cspell config with that repo's own
+words. Spellcheck merges it with the shared baseline, the same as its own `DICTIONARY` input.
 
 ```yaml
 jobs:
@@ -647,6 +649,7 @@ jobs:
       BRANCH: ${{ github.head_ref }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       ATS_THRESHOLD: 80 # optional, default 70
+      DICTIONARY: .cspell-project.json # optional
     secrets:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       APILAYER_API_KEY: ${{ secrets.APILAYER_API_KEY }}
