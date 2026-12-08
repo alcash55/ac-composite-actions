@@ -5,6 +5,7 @@ import { tmpdir } from "os";
 import { basename, join } from "path";
 import { Octokit } from "@octokit/rest";
 import * as core from "@actions/core";
+import { CODE_EXTENSIONS, extractUiText } from "./ui-text.js";
 
 const DEFAULT_EXTENSIONS = ["ts", "tsx", "html", "md", "mdx", "json"];
 
@@ -353,6 +354,19 @@ export function setOutputs(spellErrors) {
 }
 
 /**
+ * What cspell should see for a source file. Code files are reduced to their
+ * likely UI text (see ui-text.js); Markdown and everything else is checked
+ * whole, as before.
+ * @param {string} filePath
+ * @param {string} content
+ * @returns {string}
+ */
+export function checkableText(filePath, content) {
+  const ext = filePath.split(".").pop().toLowerCase();
+  return CODE_EXTENSIONS.includes(ext) ? extractUiText(content, filePath) : content;
+}
+
+/**
  * The original PR-diff check: one cspell run per changed file, content
  * resolved from the checkout (falling back to the GitHub API).
  * @param {ReturnType<typeof readConfig>} config
@@ -365,7 +379,7 @@ async function runSourceDiff(config, cspellConfigPath) {
 
   for (const filePath of config.files) {
     const fileContent = await getFileContent(octokit, config, filePath);
-    const result = spellCheckFile(filePath, fileContent, cspellConfigPath);
+    const result = spellCheckFile(filePath, checkableText(filePath, fileContent), cspellConfigPath);
 
     if (result) {
       spellErrors.push(result);
@@ -398,7 +412,7 @@ function runSourceGlob(config, cspellConfigPath) {
       continue;
     }
 
-    const result = spellCheckFile(filePath, fileContent, cspellConfigPath);
+    const result = spellCheckFile(filePath, checkableText(filePath, fileContent), cspellConfigPath);
 
     if (result) {
       spellErrors.push(result);
