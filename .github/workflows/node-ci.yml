@@ -56,8 +56,22 @@ on:
 # started first, independent of which workspace it was building
 # (issue #50). Folding WORKING_DIRECTORY in gives each per-workspace
 # invocation its own group.
+#
+# WORKING_DIRECTORY is not the only input that makes two calls distinct. A
+# Node version matrix run as two calls for the same directory differs only in
+# NODE_VERSION, so PACKAGE_MANAGER, NODE_VERSION and BUN_VERSION are in the
+# key too (issue #77). Each has a default, so an unset input still yields a
+# stable, non-empty part.
+#
+# Parts are joined with `|` and each text part goes through toJSON, which wraps
+# it in quotes and escapes any quote or backslash inside it. A bare `-` join
+# let workflow `build` + directory `frontend-app` and workflow `build-frontend`
+# + directory `app` produce the same key (issue #77). A quoted part ends at its
+# closing quote whatever characters it holds, so no part can borrow text from
+# its neighbor. The PR number or ref comes last, so nothing follows it to
+# shift into. Group names are case-insensitive, which this key can't change.
 concurrency:
-  group: node-ci-${{ github.workflow }}-${{ inputs.WORKING_DIRECTORY }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ format('node-ci-{0}|{1}|{2}|{3}|{4}|{5}', toJSON(github.workflow), toJSON(inputs.WORKING_DIRECTORY), toJSON(inputs.PACKAGE_MANAGER), toJSON(inputs.NODE_VERSION), toJSON(inputs.BUN_VERSION), github.event.pull_request.number || github.ref) }}
   cancel-in-progress: true
 
 # Reusable workflows do not inherit the caller's permissions automatically --
