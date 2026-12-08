@@ -3,6 +3,13 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { parse } from 'yaml';
+import { fileURLToPath } from 'url';
+import {
+  actionSourceFiles,
+  declaredOutputNames,
+  outputContractProblems,
+  scanSetOutputCalls,
+} from '../../test-support/output-contract.js';
 
 vi.mock('@actions/core', () => ({
   setOutput: vi.fn(),
@@ -43,7 +50,6 @@ import {
   loadResultsEntries,
   runAxeSelfDriven,
   summarizeViolations,
-  setOutputs,
   run,
 } from './index.js';
 
@@ -69,24 +75,14 @@ beforeEach(() => {
 // — exactly the SPELL_ERRORS/CSPELL_ERRORS mismatch a previous sprint fixed
 // in the spellcheck action, checked here the same way. ---
 describe('action.yml <-> index.js output contract', () => {
-  it('sets every output name that action.yml references via steps.*.outputs.*', () => {
+  it('declares every output the code sets, and sets every output action.yml declares', () => {
     const doc = parse(readFileSync(new URL('./action.yml', import.meta.url), 'utf-8'));
-    const declaredNames = Object.values(doc.outputs ?? {}).map((output) => {
-      const match = String(output.value).match(/steps\.[\w-]+\.outputs\.([A-Za-z0-9_]+)/);
-      if (!match) {
-        throw new Error(`Could not parse an output reference from: ${output.value}`);
-      }
-      return match[1];
-    });
 
-    expect(declaredNames).not.toHaveLength(0);
+    expect(declaredOutputNames(doc)).not.toHaveLength(0);
 
-    setOutputs([{ route: '/', violations: [] }]);
-    const setNames = core.setOutput.mock.calls.map(([name]) => name);
+    const scan = scanSetOutputCalls(actionSourceFiles(fileURLToPath(new URL('.', import.meta.url))));
 
-    for (const name of declaredNames) {
-      expect(setNames).toContain(name);
-    }
+    expect(outputContractProblems({ action: 'accessibility/axe-check', doc, scan })).toEqual([]);
   });
 });
 

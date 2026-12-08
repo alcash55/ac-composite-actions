@@ -378,9 +378,10 @@ if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
     core.setOutput("ATS_SCORE", String(score));
     core.setOutput("ATS_REPORT", report);
     core.setOutput("ATS_PASSED", String(passed));
-    // Not declared as action outputs: they ride along in the outputs JSON
-    // that pr-comment reads, naming the resume in the heading and the marker.
     core.setOutput("ATS_RESUME", path.basename(RESUME_PATH));
+    // Not declared as an action output on purpose: only this action's own
+    // pr-comment step reads it, to name the marker per resume. The contract
+    // test lists it as internal.
     core.setOutput(
       "ATS_COMMENT_KEY",
       commentKeyFor(RESUME_PATH, process.env.COMMENT_KEY),

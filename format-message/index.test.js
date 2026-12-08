@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { parse } from 'yaml';
+import { fileURLToPath } from 'url';
+import {
+  actionSourceFiles,
+  declaredOutputNames,
+  outputContractProblems,
+  scanSetOutputCalls,
+} from '../test-support/output-contract.js';
 
 vi.mock('@actions/core', () => ({
   setOutput: vi.fn(),
@@ -18,28 +25,14 @@ beforeEach(() => {
 // Required: the output-name contract that the CSPELL_ERRORS/SPELL_ERRORS
 // mismatch in the sibling spellcheck action would have caught.
 describe('action.yml <-> index.js output contract', () => {
-  it('sets every output name that action.yml references via steps.*.outputs.*', () => {
+  it('declares every output the code sets, and sets every output action.yml declares', () => {
     const doc = parse(readFileSync(new URL('./action.yml', import.meta.url), 'utf-8'));
-    const declaredNames = Object.values(doc.outputs ?? {}).map((output) => {
-      const match = String(output.value).match(/steps\.[\w-]+\.outputs\.([A-Za-z0-9_]+)/);
 
-      if (!match) {
-        throw new Error(`Could not parse an output reference from: ${output.value}`);
-      }
+    expect(declaredOutputNames(doc)).not.toHaveLength(0);
 
-      return match[1];
-    });
+    const scan = scanSetOutputCalls(actionSourceFiles(fileURLToPath(new URL('.', import.meta.url))));
 
-    expect(declaredNames).not.toHaveLength(0);
-
-    const source = readFileSync(new URL('./index.js', import.meta.url), 'utf-8');
-    const setNames = new Set(
-      [...source.matchAll(/core\.setOutput\(\s*["']([A-Za-z0-9_]+)["']/g)].map((m) => m[1])
-    );
-
-    for (const name of declaredNames) {
-      expect(setNames, `index.js never calls core.setOutput("${name}", ...)`).toContain(name);
-    }
+    expect(outputContractProblems({ action: 'format-message', doc, scan })).toEqual([]);
   });
 });
 
