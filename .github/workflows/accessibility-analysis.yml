@@ -53,20 +53,20 @@ on:
 # name itself. This workflow has no WORKING_DIRECTORY input, so issue #50's
 # per-workspace collision does not apply here.
 #
-# A caller can still call this twice for one PR against different sites or
-# result files, so BASE_URL and RESULTS_PATH are in the key (issue #77). Both
-# default to "", which toJSON writes as `""`, so an unset input stays a visible
-# part of the key instead of a bare delimiter. Parts are joined with `|` and
-# each goes through toJSON, which quotes it and escapes any quote or backslash
-# inside it. A bare `-` join let parts shift across the delimiter and collide
-# (workflow `a` + `b-c` against workflow `a-b` + `c`). A quoted part ends at
-# its closing quote, so no part can borrow text from its neighbor. The PR
-# number or ref comes last, so nothing follows it to shift into. ROUTES and
-# TAGS stay out: a call that differs only there is the same site and the same
-# check, and the newer run should replace the older one. Under
-# workflow_dispatch the inputs are unset, so those parts are `null`.
+# A caller can still call this twice for one PR against different sites,
+# result files, routes or rule tags, so BASE_URL, RESULTS_PATH, ROUTES and
+# TAGS are in the key (issue #77). A newer run of the same call passes the same
+# values and still replaces the older one. A caller whose BASE_URL changes on
+# every push (a per-commit preview URL) loses that: the older run finishes.
+# Parts are joined with `|` and each goes through toJSON, which quotes it and
+# escapes any quote or backslash inside it. A bare `-` join let parts shift
+# across the delimiter and collide (workflow `a` + `b-c` against workflow `a-b`
+# + `c`). A quoted part ends at its closing quote, so no part can borrow text
+# from its neighbor. The PR number or ref comes last, so nothing follows it to
+# shift into. Under workflow_dispatch the inputs are unset, so those parts are
+# `null`.
 concurrency:
-  group: ${{ format('accessibility-analysis-{0}|{1}|{2}|{3}', toJSON(github.workflow), toJSON(inputs.BASE_URL), toJSON(inputs.RESULTS_PATH), github.event.pull_request.number || github.ref) }}
+  group: ${{ format('accessibility-analysis-{0}|{1}|{2}|{3}|{4}|{5}', toJSON(github.workflow), toJSON(inputs.BASE_URL), toJSON(inputs.RESULTS_PATH), toJSON(inputs.ROUTES), toJSON(inputs.TAGS), github.event.pull_request.number || github.ref) }}
   cancel-in-progress: true
 
 # No `permissions:` block on purpose. The axe-check step comments on the PR,
