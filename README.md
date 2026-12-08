@@ -335,8 +335,9 @@ Runs [cspell](https://cspell.org/) in one of two modes, selected by `SPELLCHECK_
   ls-files`, so `.gitignore`d paths are excluded) by `EXTENSIONS` instead — for a run with no PR
   context, e.g. scheduled. JS/TS, JSX/TSX, HTML, Vue, Svelte and Astro files are cut down to their
   likely UI text first (text nodes, labels such as `title` and `alt`, strings that read as prose),
-  so identifiers, imports, comments and class lists are not checked. Reported line numbers still
-  match the original file. All other files are checked whole.
+  so identifiers, imports, comments and class lists are not checked. `cspell:` directives in
+  comments still apply, and reported line numbers still match the original file. All other files are
+  checked whole.
 - **`rendered`** — checks visible text scraped from a *running* site: `document.body.innerText`,
   the `<meta name="description">` content, and every `alt`/`aria-label`/`title` attribute, per
   route. On a React project this is the text a markdown glob never sees at all — hero copy,

@@ -65,4 +65,19 @@ describe('source mode over code files (real cspell, real git)', () => {
     expect(words).toEqual(['Welcom']);
     expect(result[0].output).toMatch(/Hero\.tsx:6:\d+/);
   });
+
+  it("still honors cspell directives written in a code file's comments", async () => {
+    commit({
+      'a.ts': [
+        '// cspell:words Zorptastic',
+        'const a = "Zorptastic offer today";',
+        '/* cspell:disable-next-line */',
+        'const b = "Qwzzy plans today";',
+      ].join('\n'),
+      'b.html': '<!-- cspell:ignore Vlorp -->\n<p>Vlorp classes today</p>',
+    });
+    process.env.EXTENSIONS = 'ts,html';
+
+    expect(await run()).toEqual([]);
+  });
 });

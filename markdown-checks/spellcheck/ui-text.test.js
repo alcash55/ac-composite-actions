@@ -145,6 +145,35 @@ describe('extractUiText', () => {
       'must', 'be', 'set', 'for', 'lookups.',
     ]);
   });
+
+  // Each of these once made the scanner skip text further down the file, with no error.
+  it.each([
+    ['a TSX generic with extends', 'const pick = <T extends object>(obj: T) => obj;\nconst m = "Still checked";', 'a.tsx'],
+    ['a TSX generic function type', 'type Fn = <T>(x: T) => T;\nconst m = "Still checked";', 'a.tsx'],
+    ['a comment inside a JSX tag', '<div\n  // note\n  onClick={go}\n>\n  Still checked\n</div>', 'a.tsx'],
+    ['a self-closing script tag', '<script src="x.js" />\n<h1>Still checked</h1>', 'a.astro'],
+    ['a literal brace in HTML', '<p>{</p>\n<p>Still checked</p>', 'a.html'],
+  ])('keeps checking after %s', (_, source, file) => {
+    expect(kept(source, file)).toEqual(['Still', 'checked']);
+  });
+
+  it('skips {{ }} interpolation in HTML templates', () => {
+    expect(kept('<p>Hello {{ usrNme }} again</p>', 'a.html')).toEqual(['Hello', 'again']);
+  });
+
+  it('keeps multi-word prose in component props and meta content', () => {
+    expect(kept('<EmptyState helperText="Try another search" />')).toEqual(['Try', 'another', 'search']);
+    expect(kept('<meta name="description" content="Train with us">', 'a.html')).toEqual(['Train', 'with', 'us']);
+  });
+
+  it('drops directive, data and code attributes even when they have spaces', () => {
+    expect(
+      kept(
+        '<a v-for="itm in itms" :alt="usr nme" @click="go now" data-x="Not This" aria-labelledby="hdr one" rel="noopener noreferrer" contentClassName="grow wide" preserveAspectRatio="xMidYMid meet"></a>',
+        'a.vue'
+      )
+    ).toEqual([]);
+  });
 });
 
 describe('looksLikeProse', () => {

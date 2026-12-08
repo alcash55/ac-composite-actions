@@ -30,6 +30,13 @@ const CODE_KEYS =
 const CODE_CALLS =
   /(?:\bimport|\brequire|\bcn|\bclsx|\bclassNames|\btwMerge|\bcva|\bquerySelector(?:All)?|\bgetElementById|\baddEventListener|\bremoveEventListener|\bt|\bi18n\.t|\bgetItem|\bsetItem|\bremoveItem|\bfetch|\bnew URL|\bmatchMedia|\bdispatchEvent|\bnew (?:Custom)?Event|\bon|\bemit|\buseQuery|\bgetEnv|\bprocess\.env)\s*\(\s*$/;
 
+// Attributes that hold expressions, ids, data or CSS, even when they have spaces.
+const CODE_ATTRIBUTES = /^(?:[:@#]|v-|data-|aria-|points$|transform$|preserveAspectRatio$|value$)|class|style/i;
+
+// TSX generics (`<T extends X>`, `<T>(x: T)`) look like opening tags. Read as
+// one, the missing closing tag would silently skip the rest of the file.
+const GENERIC = /^<\w+\s+extends\s|^<[A-Z]\w*>\s*\(\s*(?:\)|\w+\??\s*:)/;
+
 /**
  * Decides whether a string literal or attribute value reads as prose.
  *
@@ -100,13 +107,25 @@ export function extractUiText(content, filePath) {
     if (looksLikeProse(text)) markProse(start, end);
   }
 
+  // Comments are not checked, but cspell's own directives live in them.
+  // Blanking those would report words a caller has already allowed.
+  function keepDirectives(start, end) {
+    for (const m of src.slice(start, end).matchAll(/\b(?:c?spell|spell-?checker)::?[^\n]*/gi)) {
+      markProse(start + m.index, start + m.index + m[0].length);
+    }
+  }
+
   function skipLineComment() {
+    const start = i;
     while (i < src.length && src[i] !== "\n") i++;
+    keepDirectives(start, i);
   }
 
   function skipBlockComment() {
+    const start = i;
     const end = src.indexOf("*/", i + 2);
     i = end === -1 ? src.length : end + 2;
+    keepDirectives(start, i);
   }
 
   function readQuoted(quote) {
@@ -205,6 +224,7 @@ export function extractUiText(content, filePath) {
   // An opened JSX element has its children read before returning.
   function readTag() {
     const tagStart = i;
+    if (jsx && GENERIC.test(src.slice(i, i + 80))) return null;
     i++;
     const name = (src.slice(i).match(/^[\w.:-]*/) ?? [""])[0];
     i += name.length;
@@ -225,6 +245,10 @@ export function extractUiText(content, filePath) {
       } else if (c === "{") {
         i++;
         scanCode(true);
+      } else if (jsx && c === "/" && src[i + 1] === "/") {
+        skipLineComment();
+      } else if (jsx && c === "/" && src[i + 1] === "*") {
+        skipBlockComment();
       } else if (/[\w@:#.-]/.test(c)) {
         const attr = src.slice(i).match(/^[\w@:#.-]+/)[0];
         i += attr.length;
@@ -236,11 +260,14 @@ export function extractUiText(content, filePath) {
           const quote = src[i];
           const end = src.indexOf(quote, i + 1);
           if (end === -1) return null;
-          attrs[attr.toLowerCase()] = src.slice(i + 1, end);
+          const value = src.slice(i + 1, end);
+          attrs[attr.toLowerCase()] = value;
           if (isUserFacingAttribute(name, attr, attrs)) {
-            if (looksLikeProse(src.slice(i + 1, end)) || /\s|^[A-Z]/.test(src.slice(i + 1, end))) {
-              markProse(i + 1, end);
-            }
+            if (looksLikeProse(value) || /\s|^[A-Z]/.test(value)) markProse(i + 1, end);
+          } else if (!CODE_ATTRIBUTES.test(attr) && !CODE_KEYS.test(` ${attr}=`)) {
+            // Component props and <meta content> carry copy too. Require a
+            // space, so enum-like values ("Outlined") stay out.
+            if (/\s/.test(value.trim()) && looksLikeProse(value)) markProse(i + 1, end);
           }
           i = end + 1;
         } else if (src[i] === "{") {
@@ -307,7 +334,9 @@ export function extractUiText(content, filePath) {
       if (src.startsWith("<!--", i)) {
         flush(i);
         const end = src.indexOf("-->", i);
+        const start = i;
         i = end === -1 ? src.length : end + 3;
+        keepDirectives(start, i);
         textStart = i;
       } else if (c === "<" && /[!/?]/.test(src[i + 1] ?? "")) {
         flush(i);
@@ -317,18 +346,25 @@ export function extractUiText(content, filePath) {
       } else if (c === "<" && /[A-Za-z]/.test(src[i + 1] ?? "")) {
         flush(i);
         const name = src.slice(i + 1).match(/^[\w-]*/)[0].toLowerCase();
-        if (readTag() === null) i++;
-        if (name === "script" || name === "style" || CODE_ELEMENTS.test(name)) {
+        const tag = readTag();
+        if (tag === null) i++;
+        if (tag !== "self" && (name === "script" || name === "style" || CODE_ELEMENTS.test(name))) {
           const close = src.toLowerCase().indexOf(`</${name}`, i);
           const stop = close === -1 ? src.length : close;
           if (name === "script") scanCodeUntil(stop);
           i = stop;
         }
         textStart = i;
-      } else if (c === "{") {
+      } else if (c === "{" && !ext.startsWith("htm")) {
         flush(i);
         i++;
         scanCode(true);
+        textStart = i;
+      } else if (src.startsWith("{{", i)) {
+        // Plain HTML: a lone brace is text, `{{ }}` is a template expression.
+        flush(i);
+        const end = src.indexOf("}}", i + 2);
+        i = end === -1 ? i + 2 : end + 2;
         textStart = i;
       } else i++;
     }
