@@ -21,9 +21,11 @@ const {
   lineUrl,
   formatSpellcheck,
   formatAxe,
+  formatLighthouse,
   formatAts,
   formatFailure,
   formatComment,
+  KINDS,
   run,
   MAX_BODY_LENGTH,
 } = await import('./index.js');
@@ -259,6 +261,79 @@ describe('formatAxe', () => {
   });
 });
 
+describe('formatLighthouse', () => {
+  const entry = (overrides = {}) => ({
+    url: 'http://127.0.0.1:4175/',
+    formFactor: 'mobile',
+    scores: { performance: 0.97, accessibility: 1, 'best-practices': 1, seo: 1 },
+    floors: { performance: 0.93, accessibility: 1, 'best-practices': 0.96, seo: 1 },
+    passed: true,
+    ...overrides,
+  });
+  const failing = (overrides = {}) =>
+    entry({ passed: false, scores: { performance: 0.81, accessibility: 1, 'best-practices': 1, seo: 1 }, ...overrides });
+
+  it('returns an empty body for no results or all-passing results', () => {
+    expect(formatComment('lighthouse', '[]')).toBe('');
+    expect(formatComment('lighthouse', JSON.stringify([entry(), entry({ formFactor: 'desktop' })]))).toBe('');
+  });
+
+  it('renders one table per form factor and names the failing category, score and floor', () => {
+    const body = formatLighthouse([failing(), entry({ formFactor: 'desktop' })]);
+
+    expect(body).toContain('### Mobile');
+    expect(body).toContain('### Desktop');
+    expect(body.indexOf('### Mobile')).toBeLessThan(body.indexOf('### Desktop'));
+    expect(body).toContain('| `http://127.0.0.1:4175/` | 0.81 | 1 | 1 | 1 | fail: performance 0.81, floor 0.93 |');
+    expect(body).toContain('| `http://127.0.0.1:4175/` | 0.97 | 1 | 1 | 1 | pass |');
+  });
+
+  it('lists every failing category', () => {
+    const body = formatLighthouse([
+      failing({ scores: { performance: 0.81, accessibility: 0.9, 'best-practices': 1, seo: 1 } }),
+    ]);
+
+    expect(body).toContain('fail: performance 0.81, floor 0.93; accessibility 0.9, floor 1');
+  });
+
+  it('keeps a hostile url inert', () => {
+    const body = formatLighthouse([
+      failing({ url: 'http://x/`a`|b\n[click](https://evil.example)\n<img src=x> @bob' }),
+    ]);
+    const row = body.split('\n').find((line) => line.includes('evil.example'));
+
+    expect(row).toBeDefined();
+    // One URL cell: the pipe is escaped, so the row still has 7 unescaped pipes.
+    expect(row.replace(/\\\|/g, '').split('|').length - 1).toBe(7);
+    expect(row).toMatch(/^\| ``/);
+    expect(row).toContain('`` ');
+    expect(body.split('\n').filter((line) => line.startsWith('[click]')).length).toBe(0);
+  });
+
+  it('escapes a hostile form factor', () => {
+    const body = formatLighthouse([failing({ formFactor: '<b>x</b>\n# hi' })]);
+
+    expect(body).not.toContain('<b>');
+    expect(body.split('\n').filter((line) => line.startsWith('# hi')).length).toBe(0);
+  });
+
+  it('truncates with the notice instead of cutting a row', () => {
+    const many = Array.from({ length: 2000 }, (_, i) => failing({ url: `http://127.0.0.1/${'p'.repeat(60)}${i}` }));
+    const body = formatLighthouse(many);
+
+    expect(body.length).toBeLessThanOrEqual(MAX_BODY_LENGTH);
+    expect(body).toMatch(/_\d+ more URL\(s\) not shown\./);
+    const rows = body.split('\n').filter((line) => line.startsWith('| `'));
+    for (const row of rows) {
+      expect(row.endsWith('floor 0.93 |')).toBe(true);
+    }
+  });
+
+  it('registers the kind', () => {
+    expect(KINDS).toContain('lighthouse');
+  });
+});
+
 describe('formatAts', () => {
   const report =
     '# ATS Compatibility Report ✅ PASSED\n\n**Overall Score: 85/100**\n\n## Score Breakdown\n\n| Category | Score |\n|---|---|\n| Skills | 15/15 |\n\n_Passing threshold: 70/100_';
@@ -342,7 +417,7 @@ describe('formatComment', () => {
   });
 
   it('rejects an unknown kind and lists the valid ones', () => {
-    expect(() => formatComment('nope', '[]')).toThrow('KIND must be one of spellcheck, axe, ats, failure, secrets, received "nope"');
+    expect(() => formatComment('nope', '[]')).toThrow('KIND must be one of spellcheck, axe, ats, failure, secrets, lighthouse, received "nope"');
   });
 
   it('treats empty data as a clean run', () => {
