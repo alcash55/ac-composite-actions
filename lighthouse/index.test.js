@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { parse } from 'yaml';
 import { fileURLToPath } from 'url';
+import { spawnSync } from 'child_process';
 import {
   actionSourceFiles,
   declaredOutputNames,
@@ -82,12 +83,11 @@ describe('readConfig', () => {
       chromeFlags: '--no-sandbox --headless=new',
       lhciVersion: '0.15.1',
       resultsDir: '.lighthouseci/results',
-      failOnAssertion: true,
       floors: FLOORS,
     });
   });
 
-  it('reads custom floors, form factors, runs and FAIL_ON_ASSERTION', () => {
+  it('reads custom floors, form factors and runs', () => {
     const c = readConfig({
       ...BASE,
       FORM_FACTORS: 'desktop',
@@ -95,12 +95,10 @@ describe('readConfig', () => {
       MIN_PERFORMANCE: '0.93',
       MIN_SEO: '1',
       MIN_ACCESSIBILITY: '0',
-      FAIL_ON_ASSERTION: 'false',
     });
     expect(c.formFactors).toEqual(['desktop']);
     expect(c.runs).toBe(5);
     expect(c.floors).toEqual({ performance: 0.93, accessibility: 0, 'best-practices': 0.9, seo: 1 });
-    expect(c.failOnAssertion).toBe(false);
   });
 
   it.each([
@@ -108,6 +106,9 @@ describe('readConfig', () => {
     [{ BASE_URL: '' }, /BASE_URL/],
     [{ BASE_URL: 'not a url' }, /BASE_URL/],
     [{ FORM_FACTORS: 'mobile tablet' }, /tablet/],
+    [{ FORM_FACTORS: 'mobile mobile' }, /duplicate.*mobile/i],
+    [{ BASE_URL: 'localhost:4173' }, /absolute URL.*localhost:4173/],
+    [{ BASE_URL: 'ftp://example.com' }, /absolute URL.*ftp:\/\/example\.com/],
     [{ MIN_PERFORMANCE: 'high' }, /MIN_PERFORMANCE/],
     [{ MIN_SEO: '1.1' }, /MIN_SEO/],
     [{ MIN_ACCESSIBILITY: '-0.1' }, /MIN_ACCESSIBILITY/],
@@ -118,6 +119,12 @@ describe('readConfig', () => {
     [{ AGGREGATION: 'mean' }, /AGGREGATION/],
   ])('rejects %j before anything runs', (override, message) => {
     expect(() => readConfig({ ...BASE, ...override })).toThrow(message);
+  });
+});
+
+describe('readConfig FORM_FACTORS fallback', () => {
+  it.each(['', '   ', '\t\n'])('falls back to mobile desktop for %j instead of running nothing', (value) => {
+    expect(readConfig({ ...BASE, FORM_FACTORS: value }).formFactors).toEqual(['mobile', 'desktop']);
   });
 });
 
@@ -166,7 +173,36 @@ describe('evaluateScores', () => {
   });
 });
 
+describe('evaluateScores with missing scores', () => {
+  it.each([undefined, null, NaN])('fails a category scoring %s', (bad) => {
+    const misses = evaluateScores({ ...GOOD, seo: bad }, FLOORS);
+    expect(misses.map((m) => m.category), `seo = ${bad}, floors ${JSON.stringify(FLOORS)}`).toEqual(['seo']);
+  });
+
+  it('fails a category absent from the scores object', () => {
+    const { seo, ...rest } = GOOD;
+    expect(evaluateScores(rest, FLOORS).map((m) => m.category)).toEqual(['seo']);
+  });
+});
+
 describe('failureMessage', () => {
+  it('names a missing score instead of printing undefined', () => {
+    const msg = failureMessage([
+      { url: 'http://x/', formFactor: 'mobile', scores: { ...GOOD, seo: null }, floors: FLOORS, passed: false },
+    ]);
+    expect(msg).toContain('seo has no score');
+    expect(msg).toContain('0.9');
+    expect(msg).not.toMatch(/undefined|null|NaN/);
+  });
+
+  it('rounds displayed scores to 2 decimals', () => {
+    const msg = failureMessage([
+      { url: 'u', formFactor: 'mobile', scores: { ...GOOD, performance: 0.8123456 }, floors: FLOORS, passed: false },
+    ]);
+    expect(msg).toContain('performance 0.81 is below');
+    expect(msg).not.toContain('0.8123');
+  });
+
   it('names the form factor, url, category, score and floor of each miss', () => {
     const msg = failureMessage([
       { url: 'http://x/', formFactor: 'mobile', scores: { ...GOOD, performance: 0.8 }, floors: FLOORS, passed: false },
@@ -226,6 +262,20 @@ describe('readManifestScores', () => {
     });
   });
 
+  it('ignores non-finite runs, and scores null when no run has a number', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lh-nan-'));
+    const run = (performance, seo) => ({
+      url: 'http://x/',
+      isRepresentativeRun: false,
+      summary: { performance, accessibility: 1, 'best-practices': 1, seo },
+    });
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify([run(0.9, null), run(null, null), run(0.7, null)]));
+    const { scores } = readManifestScores(dir, 'pessimistic')[0];
+    expect(scores.performance, 'pessimistic over 0.9, null, 0.7').toBe(0.7);
+    expect(scores.seo).toBeNull();
+    expect(evaluateScores(scores, { ...FLOORS, performance: 0.5 }).map((m) => m.category)).toEqual(['seo']);
+  });
+
   it('returns null when lhci wrote no manifest', () => {
     expect(readManifestScores(mkdtempSync(join(tmpdir(), 'lh-empty-')))).toBeNull();
   });
@@ -278,6 +328,33 @@ describe('runAudits', () => {
     expect(lhci).toHaveBeenCalledTimes(2);
     expect(entries.filter((e) => e.formFactor === 'desktop').every((e) => e.passed)).toBe(true);
     expect(entries.filter((e) => e.formFactor === 'mobile').every((e) => !e.passed)).toBe(true);
+  });
+
+  it('treats a non-zero lhci exit with every score above its floor as a tool error', async () => {
+    const inner = fakeLhci({ mobile: GOOD, desktop: GOOD });
+    const lhci = vi.fn(async (args) => ({ ...(await inner(args)), status: args.formFactor === 'mobile' ? 7 : 0 }));
+    const { entries, errors } = await runAudits(config(), lhci);
+    expect(errors).toHaveLength(1);
+    expect(errors[0], 'expected the failing form factor and exit status named').toMatch(/status 7 for mobile/);
+    expect(entries).toHaveLength(4);
+  });
+
+  it('does not add an error for a non-zero exit explained by a floor miss', async () => {
+    const { errors } = await runAudits(config(), fakeLhci({ mobile: { ...GOOD, seo: 0.5 }, desktop: GOOD }));
+    expect(errors).toEqual([]);
+  });
+
+  it('treats a route missing from the manifest as a tool error', async () => {
+    const lhci = vi.fn(({ outputDir }) => {
+      mkdirSync(outputDir, { recursive: true });
+      writeFileSync(
+        join(outputDir, 'manifest.json'),
+        JSON.stringify([{ url: 'http://127.0.0.1:4175/', isRepresentativeRun: true, summary: GOOD }]),
+      );
+      return { status: 0 };
+    });
+    const { errors } = await runAudits(config(), lhci);
+    expect(errors.some((e) => e.includes('http://127.0.0.1:4175/about'))).toBe(true);
   });
 
   it('records an lhci error with no results and keeps going', async () => {
@@ -333,5 +410,45 @@ describe('run', () => {
     await run(env(), { lhci, chromePath: '/chrome' });
     expect(seen.length).toBe(2);
     expect(existsSync(seen[0])).toBe(false);
+  });
+});
+
+describe('playwright version', () => {
+  const locked = (path) => {
+    const lock = readFileSync(new URL(path, import.meta.url), 'utf-8');
+    return lock.match(/^playwright@.*:\n\s+version "([^"]+)"/m)?.[1];
+  };
+
+  it('resolves the same playwright as accessibility/axe-check, so one Chromium serves both', () => {
+    const mine = locked('./yarn.lock');
+    const axe = locked('../accessibility/axe-check/yarn.lock');
+    expect(mine, `lighthouse locks ${mine}, accessibility/axe-check locks ${axe}`).toBe(axe);
+  });
+});
+
+describe('action.yml gating and final step', () => {
+  it('installs Chromium only when BASE_URL and ROUTES are set', () => {
+    const step = doc.runs.steps.find((s) => s.name === 'Install Chromium');
+    expect(step.if).toMatch(/inputs\.ROUTES != ''/);
+    expect(step.if).toMatch(/inputs\.BASE_URL != ''/);
+  });
+
+  const finalStep = doc.runs.steps.at(-1);
+  const runFinal = (env) =>
+    spawnSync('bash', ['-c', finalStep.run], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf-8' });
+  const MISS = 'mobile http://x/: seo 0.5 is below the floor of 0.9';
+
+  it.each(['false', 'False', 'FALSE'])('FAIL_ON_ASSERTION=%s leaves the job green', (value) => {
+    expect(runFinal({ ASSERTION_FAILURES: MISS, FAIL_ON_ASSERTION: value }).status).toBe(0);
+  });
+
+  it.each(['true', 'TRUE', ''])('FAIL_ON_ASSERTION=%j fails and puts the first miss in the annotation', (value) => {
+    const r = runFinal({ ASSERTION_FAILURES: `${MISS}\ndesktop http://x/: seo 0.4 is below the floor of 0.9`, FAIL_ON_ASSERTION: value });
+    expect(r.status).toBe(1);
+    expect(r.stdout.split('\n').find((l) => l.startsWith('::error'))).toContain(MISS);
+  });
+
+  it('passes when nothing missed', () => {
+    expect(runFinal({ ASSERTION_FAILURES: '', FAIL_ON_ASSERTION: 'true' }).status).toBe(0);
   });
 });

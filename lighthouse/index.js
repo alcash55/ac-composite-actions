@@ -32,16 +32,25 @@ function parseFloor(env, name) {
 export function readConfig(env = process.env) {
   const baseUrl = (env.BASE_URL ?? "").trim();
   if (!baseUrl) throw new Error("BASE_URL is required, the URL of the running site");
+  // "localhost:4173" parses as a URL with protocol "localhost:", so check the protocol too.
+  let protocol;
   try {
-    new URL(baseUrl);
+    protocol = new URL(baseUrl).protocol;
   } catch {
-    throw new Error(`BASE_URL must be an absolute URL, got "${baseUrl}"`);
+    protocol = "";
+  }
+  if (protocol !== "http:" && protocol !== "https:") {
+    throw new Error(`BASE_URL must be an absolute URL starting with http:// or https://, got "${baseUrl}"`);
   }
 
   const routes = (env.ROUTES ?? "").split(/\s+/).filter(Boolean);
   if (routes.length === 0) throw new Error("ROUTES is required, a space delimited list of paths");
 
-  const formFactors = (env.FORM_FACTORS || "mobile desktop").split(/\s+/).filter(Boolean);
+  // Blank means "not set": an all-whitespace value would otherwise audit nothing and report green.
+  const formFactors = (env.FORM_FACTORS ?? "").split(/\s+/).filter(Boolean);
+  if (formFactors.length === 0) formFactors.push(...FORM_FACTORS);
+  const duplicate = formFactors.find((factor, i) => formFactors.indexOf(factor) !== i);
+  if (duplicate) throw new Error(`FORM_FACTORS has duplicate value "${duplicate}", each form factor writes one report folder`);
   for (const factor of formFactors) {
     if (!FORM_FACTORS.includes(factor)) {
       throw new Error(`FORM_FACTORS has unknown value "${factor}", expected ${FORM_FACTORS.join(" or ")}`);
@@ -67,7 +76,6 @@ export function readConfig(env = process.env) {
     chromeFlags: env.CHROME_FLAGS || "--no-sandbox --headless=new",
     lhciVersion: env.LHCI_VERSION || "0.15.1",
     resultsDir: env.RESULTS_DIR || ".lighthouseci/results",
-    failOnAssertion: (env.FAIL_ON_ASSERTION || "true") !== "false",
     floors: Object.fromEntries(CATEGORIES.map((c) => [c, parseFloor(env, FLOOR_INPUTS[c])])),
   };
 }
@@ -97,21 +105,31 @@ export function buildLhciConfig(config, formFactor, outputDir) {
   };
 }
 
-/** Categories scoring under their floor. A score exactly at the floor passes. */
+/**
+ * Categories scoring under their floor. A score exactly at the floor passes.
+ * A missing or non-finite score fails: `undefined < floor` is false, which
+ * would let a category Lighthouse never reported pass silently.
+ */
 export function evaluateScores(scores, floors) {
-  return CATEGORIES.filter((c) => scores[c] < floors[c]).map((c) => ({
+  return CATEGORIES.filter((c) => !(Number.isFinite(scores[c]) && scores[c] >= floors[c])).map((c) => ({
     category: c,
     score: scores[c],
     floor: floors[c],
   }));
 }
 
+const show = (n) => Number(n.toFixed(2));
+
 export function failureMessage(entries) {
   return entries
     .filter((entry) => !entry.passed)
     .map((entry) => {
       const misses = evaluateScores(entry.scores, entry.floors)
-        .map((m) => `${m.category} ${m.score} is below the floor of ${m.floor}`)
+        .map((m) =>
+          Number.isFinite(m.score)
+            ? `${m.category} ${show(m.score)} is below the floor of ${show(m.floor)}`
+            : `${m.category} has no score, the floor is ${show(m.floor)}`,
+        )
         .join(", ");
       return `${entry.formFactor} ${entry.url}: ${misses}`;
     })
@@ -119,7 +137,8 @@ export function failureMessage(entries) {
 }
 
 function aggregate(values, aggregation) {
-  const sorted = [...values].sort((x, y) => x - y);
+  const sorted = values.filter(Number.isFinite).sort((x, y) => x - y);
+  if (sorted.length === 0) return null;
   const mid = sorted.length >> 1;
   if (aggregation === "pessimistic") return sorted[0];
   if (aggregation === "optimistic") return sorted[sorted.length - 1];
@@ -143,7 +162,10 @@ export function readManifestScores(outputDir, aggregation = "median-run") {
   return [...byUrl].map(([url, runs]) => {
     if (aggregation === "median-run") {
       const rep = runs.find((r) => r.isRepresentativeRun) ?? runs[0];
-      return { url, scores: Object.fromEntries(CATEGORIES.map((c) => [c, rep.summary[c]])) };
+      return {
+        url,
+        scores: Object.fromEntries(CATEGORIES.map((c) => [c, Number.isFinite(rep.summary[c]) ? rep.summary[c] : null])),
+      };
     }
     return {
       url,
@@ -187,22 +209,32 @@ export async function runAudits(config, lhci, workspace = process.cwd()) {
 
       const result = await lhci({ configPath, cwd: scratch, formFactor, outputDir });
       const scored = readManifestScores(outputDir, config.aggregation);
+      const status = result?.status ?? "unknown";
 
       // A failed assertion exits non-zero too, but still leaves a manifest.
       // No manifest means lhci itself broke.
       if (!scored || scored.length === 0) {
-        errors.push(`lhci produced no results for ${formFactor} (exit status ${result?.status ?? "unknown"})`);
+        errors.push(`lhci produced no results for ${formFactor} (exit status ${status})`);
         continue;
       }
 
+      const expected = buildLhciConfig(config, formFactor, outputDir).ci.collect.url;
+      const missing = expected.filter((url) => !scored.some((s) => s.url === url));
+      if (missing.length > 0) {
+        errors.push(`lhci results for ${formFactor} are missing ${missing.join(", ")}`);
+      }
+
+      let anyMiss = false;
       for (const { url, scores } of scored) {
-        entries.push({
-          url,
-          formFactor,
-          scores,
-          floors: config.floors,
-          passed: evaluateScores(scores, config.floors).length === 0,
-        });
+        const passed = evaluateScores(scores, config.floors).length === 0;
+        anyMiss ||= !passed;
+        entries.push({ url, formFactor, scores, floors: config.floors, passed });
+      }
+
+      // Non-zero exit that no floor miss explains: lhci broke after it wrote
+      // results. A floor miss stays a deferred assertion, not an error.
+      if (status !== 0 && !anyMiss) {
+        errors.push(`lhci exited with status ${status} for ${formFactor} although every score meets its floor`);
       }
     }
   } finally {
