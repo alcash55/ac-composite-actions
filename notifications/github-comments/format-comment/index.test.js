@@ -211,6 +211,9 @@ describe('formatSpellcheck', () => {
 
     expect(body.length).toBeLessThanOrEqual(MAX_BODY_LENGTH);
     expect(body).toMatch(/_\d+ more misspelling\(s\) not shown/);
+    // A line directly after a table row or list item would be absorbed into it.
+    const lines = body.split('\n');
+    expect(lines[lines.length - 2]).toBe('');
   });
 });
 
@@ -331,6 +334,41 @@ describe('formatLighthouse', () => {
     expect(body).not.toContain('0.15000000000000002');
   });
 
+  it('fails an entry marked passed when a score is null or non-finite', () => {
+    const body = formatLighthouse([
+      entry({ scores: { performance: 0.97, accessibility: 1, 'best-practices': 1, seo: null } }),
+    ]);
+
+    expect(body).toContain('fail: seo -, floor 1 |');
+  });
+
+  it('fails an entry marked passed when a score is below its floor', () => {
+    const body = formatLighthouse([entry({ scores: { performance: 0.5, accessibility: 1, 'best-practices': 1, seo: 1 } })]);
+
+    expect(body).toContain('fail: performance 0.5, floor 0.93 |');
+  });
+
+  it('does not round a near-miss up to its floor', () => {
+    const body = formatLighthouse([
+      failing({
+        scores: { performance: 0.896, accessibility: 1, 'best-practices': 1, seo: 1 },
+        floors: { performance: 0.9, accessibility: 1, 'best-practices': 0.96, seo: 1 },
+      }),
+    ]);
+
+    expect(body).toContain('performance 0.896, floor 0.9 |');
+  });
+
+  it('keeps a url with a backslash before a pipe in one cell', () => {
+    const body = formatLighthouse([failing({ url: 'http://x/a\\|b' })]);
+    const row = body.split('\n').find((line) => line.includes('http://x/a'));
+
+    expect(row).toBeDefined();
+    // Lead pipe, url, four scores and the result: 7 pipes, and none escaped by a backslash.
+    expect(row.split('|').length - 1).toBe(7);
+    expect(row).not.toMatch(/\\\|/);
+  });
+
   it('keeps a hostile url inert', () => {
     const body = formatLighthouse([
       failing({ url: 'http://x/`a`|b\n[click](https://evil.example)\n<img src=x> @bob' }),
@@ -358,6 +396,9 @@ describe('formatLighthouse', () => {
 
     expect(body.length).toBeLessThanOrEqual(MAX_BODY_LENGTH);
     expect(body).toMatch(/_\d+ more URL\(s\) not shown\./);
+    // GFM renders a line right after a table row as another row.
+    const lines = body.split('\n');
+    expect(lines[lines.length - 2]).toBe('');
     const rows = body.split('\n').filter((line) => line.startsWith('| `'));
     for (const row of rows) {
       expect(row.endsWith('floor 0.93 |')).toBe(true);

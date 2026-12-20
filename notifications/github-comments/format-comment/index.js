@@ -106,7 +106,8 @@ export function joinWithinLimit(header, blocks, noun, limit = MAX_BODY_LENGTH) {
   }
 
   if (shown < blocks.length) {
-    lines.push(`_${blocks.length - shown} more ${noun} not shown. See the workflow run log for the full list._`);
+    // Blank line first: right after a table row or list item, GFM would absorb the notice into it.
+    lines.push('', `_${blocks.length - shown} more ${noun} not shown. See the workflow run log for the full list._`);
   }
 
   return lines.join('\n');
@@ -293,8 +294,9 @@ export function formatAxe(data) {
 const LIGHTHOUSE_CATEGORIES = ['performance', 'accessibility', 'best-practices', 'seo'];
 
 function lighthouseScore(value) {
-  // Display only: float noise like 0.15000000000000002 reads as clutter.
-  return Number.isFinite(value) ? String(Math.round(value * 100) / 100) : '-';
+  // Display only. Four places hides float noise (0.15000000000000002) but keeps
+  // 0.896 distinct from a 0.9 floor, so a near miss never reads as a tie.
+  return Number.isFinite(value) ? String(Number(value.toFixed(4))) : '-';
 }
 
 /**
@@ -302,16 +304,27 @@ function lighthouseScore(value) {
  * @returns {string} markdown, '' when nothing ran or every entry passed
  */
 export function formatLighthouse(data) {
-  const entries = (Array.isArray(data) ? data : []).filter((entry) => entry && typeof entry === 'object');
+  // `passed` comes from the producer, but a null score or a score under its
+  // floor fails the row whatever it says.
+  const entries = (Array.isArray(data) ? data : [])
+    .filter((entry) => entry && typeof entry === 'object')
+    .map((entry) => {
+      const scores = entry.scores ?? {};
+      const floors = entry.floors ?? {};
+      const failures = [...new Set([...LIGHTHOUSE_CATEGORIES, ...Object.keys(floors)])]
+        .filter((category) => !Number.isFinite(scores[category]) || scores[category] < floors[category])
+        .map((category) => `${escapeText(category, 40)} ${lighthouseScore(scores[category])}, floor ${lighthouseScore(floors[category])}`);
+      return { entry, scores, failures, failed: entry.passed !== true || failures.length > 0 };
+    });
 
-  if (!entries.some((entry) => entry.passed !== true)) {
+  if (!entries.some(({ failed }) => failed)) {
     return '';
   }
 
   const byFactor = new Map();
-  for (const entry of entries) {
-    const factor = cleanText(entry.formFactor, 30) || 'unknown';
-    byFactor.set(factor, [...(byFactor.get(factor) ?? []), entry]);
+  for (const item of entries) {
+    const factor = cleanText(item.entry.formFactor, 30) || 'unknown';
+    byFactor.set(factor, [...(byFactor.get(factor) ?? []), item]);
   }
 
   // One block per row, so joinWithinLimit can only drop whole rows. The first
@@ -322,21 +335,17 @@ export function formatLighthouse(data) {
     const title = escapeText(factor.charAt(0).toUpperCase() + factor.slice(1), 30);
     const head = `\n### ${title}\n\n| URL | Performance | Accessibility | Best practices | SEO | Result |\n|---|---|---|---|---|---|\n`;
 
-    rows.forEach((entry, index) => {
-      const scores = entry.scores ?? {};
-      const floors = entry.floors ?? {};
-      const failures = Object.keys(floors)
-        .filter((category) => !Number.isFinite(scores[category]) || scores[category] < floors[category])
-        .map((category) => `${escapeText(category, 40)} ${lighthouseScore(scores[category])}, floor ${lighthouseScore(floors[category])}`);
-      const result = entry.passed === true && failures.length === 0 ? 'pass' : `fail: ${failures.join('; ') || 'below floor'}`;
-      // A pipe inside a code span still ends a table cell, so escape it.
-      const url = codeSpan(entry.url).replace(/\|/g, '\\|');
+    rows.forEach(({ entry, scores, failures, failed }, index) => {
+      const result = failed ? `fail: ${failures.join('; ') || 'below floor'}` : 'pass';
+      // A pipe inside a code span still ends a table cell. Encoding it avoids
+      // backslash escapes, which misparse when the URL already has a backslash.
+      const url = codeSpan(entry.url).replace(/\|/g, '%7C');
       const cells = LIGHTHOUSE_CATEGORIES.map((category) => lighthouseScore(scores[category]));
       blocks.push(`${index === 0 ? head : ''}| ${[url, ...cells, result].join(' | ')} |`);
     });
   }
 
-  const failed = entries.filter((entry) => entry.passed !== true).length;
+  const failed = entries.filter((item) => item.failed).length;
   return joinWithinLimit(
     ['## Lighthouse', '', `${failed} of ${entries.length} run(s) fell below a score floor.`],
     blocks,
