@@ -200,6 +200,32 @@ describe('readManifestScores', () => {
     ]);
   });
 
+  describe('aggregation over 3 runs where the median passes and the worst fails', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lh-agg-'));
+    const run = (performance, rep) => ({
+      url: 'http://x/',
+      isRepresentativeRun: rep,
+      summary: { performance, accessibility: 1, 'best-practices': 1, seo: 1 },
+    });
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify([run(0.95, false), run(0.92, true), run(0.5, false)]));
+    const perf = (aggregation) => readManifestScores(dir, aggregation)[0].scores.performance;
+
+    it.each([
+      ['median-run', 0.92],
+      ['median', 0.92],
+      ['pessimistic', 0.5],
+      ['optimistic', 0.95],
+    ])('%s scores performance %s', (aggregation, expected) => {
+      expect(perf(aggregation), `AGGREGATION=${aggregation}, runs 0.95/0.92/0.5`).toBe(expected);
+    });
+
+    it('pessimistic fails a 0.9 floor and median-run passes it', () => {
+      const floors = { ...FLOORS };
+      expect(evaluateScores(readManifestScores(dir, 'pessimistic')[0].scores, floors)).toHaveLength(1);
+      expect(evaluateScores(readManifestScores(dir, 'median-run')[0].scores, floors)).toEqual([]);
+    });
+  });
+
   it('returns null when lhci wrote no manifest', () => {
     expect(readManifestScores(mkdtempSync(join(tmpdir(), 'lh-empty-')))).toBeNull();
   });

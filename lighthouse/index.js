@@ -118,18 +118,38 @@ export function failureMessage(entries) {
     .join("\n");
 }
 
+function aggregate(values, aggregation) {
+  const sorted = [...values].sort((x, y) => x - y);
+  const mid = sorted.length >> 1;
+  if (aggregation === "pessimistic") return sorted[0];
+  if (aggregation === "optimistic") return sorted[sorted.length - 1];
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 /**
- * lhci's filesystem target writes manifest.json with each run's summary and
- * flags the representative (median) run per URL, so no report parsing needed.
+ * Reads lhci's filesystem manifest.json and combines each URL's runs per the
+ * AGGREGATION method. lhci flags a representative (median) run no matter which
+ * method is asserted, so that flag only answers median-run. The other methods
+ * need every run's summary, or a pessimistic floor would never see the worst run.
  * @returns {{ url: string, scores: object }[] | null} null when lhci wrote none
  */
-export function readManifestScores(outputDir) {
+export function readManifestScores(outputDir, aggregation = "median-run") {
   const path = join(outputDir, "manifest.json");
   if (!existsSync(path)) return null;
   const manifest = JSON.parse(readFileSync(path, "utf-8"));
-  return manifest
-    .filter((run) => run.isRepresentativeRun)
-    .map((run) => ({ url: run.url, scores: Object.fromEntries(CATEGORIES.map((c) => [c, run.summary[c]])) }));
+  const byUrl = new Map();
+  for (const run of manifest) byUrl.set(run.url, [...(byUrl.get(run.url) ?? []), run]);
+
+  return [...byUrl].map(([url, runs]) => {
+    if (aggregation === "median-run") {
+      const rep = runs.find((r) => r.isRepresentativeRun) ?? runs[0];
+      return { url, scores: Object.fromEntries(CATEGORIES.map((c) => [c, rep.summary[c]])) };
+    }
+    return {
+      url,
+      scores: Object.fromEntries(CATEGORIES.map((c) => [c, aggregate(runs.map((r) => r.summary[c]), aggregation)])),
+    };
+  });
 }
 
 function lhciRunner({ lhciVersion, chromePath }) {
@@ -166,7 +186,7 @@ export async function runAudits(config, lhci, workspace = process.cwd()) {
       writeFileSync(configPath, JSON.stringify(buildLhciConfig(config, formFactor, outputDir)));
 
       const result = await lhci({ configPath, cwd: scratch, formFactor, outputDir });
-      const scored = readManifestScores(outputDir);
+      const scored = readManifestScores(outputDir, config.aggregation);
 
       // A failed assertion exits non-zero too, but still leaves a manifest.
       // No manifest means lhci itself broke.
