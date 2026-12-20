@@ -120,6 +120,10 @@ jobs:
           echo "::error::Axe found $total accessibility violation(s):"
           echo "$AXE_VIOLATIONS" | jq -r '
             .[] | select(.violations | length > 0) |
-            "\(.route):\n" + (.violations | map("  - [\(.impact // "unknown")] \(.id): \(.help)") | join("\n"))
+            "\(.route):\n" + (.violations | map(
+              "  - \(.id): " + ([.nodes[]? | (.target | [.. | strings] | join(" ")) | gsub("\\s*[\\r\\n]+\\s*"; " ")] | .[:10] | join(" | "))
+              + (if (.nodes | length) > 10 then " (+\((.nodes | length) - 10) more)" else "" end)
+              + " -- [\(.impact // "unknown")] \(.help)"
+            ) | join("\n"))
           '
           exit 1

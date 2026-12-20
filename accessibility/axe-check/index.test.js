@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { parse } from 'yaml';
 import { fileURLToPath } from 'url';
+import { execFileSync, spawnSync } from 'child_process';
 import {
   actionSourceFiles,
   declaredOutputNames,
@@ -17,6 +18,7 @@ vi.mock('@actions/core', () => ({
   notice: vi.fn(),
   warning: vi.fn(),
   info: vi.fn(),
+  summary: { addRaw: vi.fn().mockReturnThis(), write: vi.fn() },
 }));
 
 // Only exercised by runAxeSelfDriven — every other test in this file never
@@ -51,6 +53,8 @@ import {
   loadResultsEntries,
   runAxeSelfDriven,
   summarizeViolations,
+  summaryMarkdown,
+  MAX_SELECTORS_PER_VIOLATION,
   run,
 } from './index.js';
 
@@ -237,12 +241,40 @@ describe('summarizeViolations', () => {
     expect(summarizeViolations([{ route: '/', violations: [] }])).toBeNull();
   });
 
-  it('lists impact, rule id, node count and help url per violation', () => {
-    const summary = summarizeViolations([{ route: '/', violations: [VIOLATION] }]);
-    expect(summary).toContain('/:');
-    expect(summary).toContain('[critical] image-alt: 1 node(s)');
-    expect(summary).toContain('Images must have alternate text');
-    expect(summary).toContain('https://dequeuniversity.com/rules/axe/image-alt');
+  it('prints "rule id: selector | selector" with impact, help and docs url after it', () => {
+    const violation = {
+      ...VIOLATION,
+      nodes: [{ target: ['img.hero'] }, { target: ['img.logo'] }],
+    };
+    expect(summarizeViolations([{ route: '/', violations: [violation] }])).toBe(
+      [
+        '/:',
+        '  - image-alt: img.hero | img.logo -- [critical] Images must have alternate text (https://dequeuniversity.com/rules/axe/image-alt)',
+      ].join('\n')
+    );
+  });
+
+  it('flattens nested target arrays (shadow DOM and iframes) with spaces', () => {
+    const violation = { ...VIOLATION, nodes: [{ target: [['#host', ['.inner']], 'button'] }] };
+    expect(summarizeViolations([{ route: '/', violations: [violation] }])).toContain(
+      'image-alt: #host .inner button --'
+    );
+  });
+
+  it('caps the selector list and says how many were hidden', () => {
+    const total = MAX_SELECTORS_PER_VIOLATION + 7;
+    const nodes = Array.from({ length: total }, (_, i) => ({ target: [`#n${i}`] }));
+    const summary = summarizeViolations([{ route: '/', violations: [{ ...VIOLATION, nodes }] }]);
+
+    expect(summary, `selectors shown for ${total} nodes`).toContain(`#n${MAX_SELECTORS_PER_VIOLATION - 1}`);
+    expect(summary).not.toContain(`#n${MAX_SELECTORS_PER_VIOLATION} `);
+    expect(summary).toContain('(+7 more)');
+  });
+
+  it('keeps a newline in a selector from starting a new log line', () => {
+    const nodes = [{ target: ['a\n::error::pwned'] }];
+    const summary = summarizeViolations([{ route: '/', violations: [{ ...VIOLATION, nodes }] }]);
+    expect(summary.split('\n').filter((line) => line.startsWith('::'))).toEqual([]);
   });
 
   it('only lists routes that actually have violations', () => {
@@ -252,6 +284,31 @@ describe('summarizeViolations', () => {
     ]);
     expect(summary).not.toContain('/clean');
     expect(summary).toContain('/broken');
+  });
+});
+
+describe('summaryMarkdown', () => {
+  it('returns null for a clean run', () => {
+    expect(summaryMarkdown([{ route: '/', violations: [] }])).toBeNull();
+  });
+
+  it('groups by route and code-spans each selector', () => {
+    const violation = { ...VIOLATION, nodes: [{ target: ['img.a'] }, { target: ['img.b'] }] };
+    const md = summaryMarkdown([{ route: '/about', violations: [violation] }]);
+    expect(md).toContain('### `/about`');
+    expect(md).toContain('- `image-alt`: `img.a` | `img.b`');
+  });
+
+  it('cannot be broken out of by a backtick, pipe or newline in a selector', () => {
+    const hostile = 'a`b|c\n# Heading\n[x](http://evil)';
+    const violation = { ...VIOLATION, nodes: [{ target: [hostile] }] };
+    const md = summaryMarkdown([{ route: '/', violations: [violation] }]);
+
+    const item = md.split('\n').find((line) => line.startsWith('- `image-alt`'));
+    expect(item, `list item for selector ${JSON.stringify(hostile)} in:\n${md}`).toBe(
+      '- `image-alt`: `a b|c # Heading [x](http://evil)`'
+    );
+    expect(md.split('\n').filter((line) => line.startsWith('# '))).toEqual([]);
   });
 });
 
@@ -292,5 +349,75 @@ describe('run', () => {
 
     delete process.env.BASE_URL;
     delete process.env.ROUTES;
+  });
+
+  describe('reporting violations', () => {
+    const originalSummaryPath = process.env.GITHUB_STEP_SUMMARY;
+
+    afterEach(() => {
+      delete process.env.RESULTS_PATH;
+      if (originalSummaryPath === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+      else process.env.GITHUB_STEP_SUMMARY = originalSummaryPath;
+    });
+
+    function runWith(entries) {
+      writeFileSync(join(tmpDir, 'axe-results.json'), JSON.stringify(entries));
+      process.env.GITHUB_WORKSPACE = tmpDir;
+      process.env.RESULTS_PATH = 'axe-results.json';
+      process.env.GITHUB_STEP_SUMMARY = join(tmpDir, 'summary.md');
+      return run();
+    }
+
+    it('logs selectors and writes the same routes to the job summary', async () => {
+      const violation = { ...VIOLATION, nodes: [{ target: ['img.hero'] }, { target: ['img.logo'] }] };
+      await runWith([{ route: '/', violations: [violation] }]);
+
+      const logged = core.info.mock.calls.map(([line]) => line).join('\n');
+      expect(logged, 'info log lines').toContain('image-alt: img.hero | img.logo');
+      const [markdown] = core.summary.addRaw.mock.calls[0];
+      expect(markdown).toContain('### `/`');
+      expect(markdown).toContain('`img.hero` | `img.logo`');
+      expect(core.summary.write).toHaveBeenCalledOnce();
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    it('writes no summary and logs no violation lines on a clean run', async () => {
+      await runWith([{ route: '/', violations: [] }]);
+
+      expect(core.summary.addRaw).not.toHaveBeenCalled();
+      expect(core.summary.write).not.toHaveBeenCalled();
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    it('still reports to the log when there is no job summary file', async () => {
+      await runWith([{ route: '/', violations: [VIOLATION] }]);
+      delete process.env.GITHUB_STEP_SUMMARY;
+      vi.clearAllMocks();
+      await run();
+
+      expect(core.summary.write).not.toHaveBeenCalled();
+      expect(core.info.mock.calls.map(([line]) => line).join('\n')).toContain('image-alt: img');
+    });
+  });
+});
+
+// ubuntu-latest, where CI runs this, ships jq. A machine without it skips
+// rather than fails.
+const hasJq = spawnSync('jq', ['--version']).status === 0;
+
+describe.skipIf(!hasJq)('accessibility-analysis.yml failure step', () => {
+  it('prints selectors per violation in "rule id: selector | selector" form', () => {
+    const doc = parse(
+      readFileSync(new URL('../../.github/workflows/accessibility-analysis.yml', import.meta.url), 'utf-8')
+    );
+    const step = doc.jobs[Object.keys(doc.jobs)[0]].steps.find((st) => st.name === 'Fail on any axe violation');
+    const jqProgram = step.run.match(/jq -r '([\s\S]*?)'\n/)[1];
+
+    const input = JSON.stringify([
+      { route: '/', violations: [{ id: 'image-alt', impact: 'critical', help: 'Alt', nodes: [{ target: ['img.a'] }, { target: [['#h', '.i']] }] }] },
+    ]);
+    const out = execFileSync('jq', ['-r', jqProgram], { input }).toString();
+
+    expect(out, `jq output for ${input}`).toContain('image-alt: img.a | #h .i');
   });
 });

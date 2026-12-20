@@ -121,10 +121,30 @@ export async function runAxeSelfDriven(baseUrl, routes, tags) {
   }
 }
 
+/** Selectors listed per violation before the rest are counted, not printed. */
+export const MAX_SELECTORS_PER_VIOLATION = 10;
+
 /**
- * Builds a human-readable summary of every violation, grouped by route —
- * the same shape as Portfolio's own accessibility.spec.ts failure message,
- * so a red run tells you what broke without opening a separate report.
+ * One selector per node, nested `target` arrays (shadow DOM, iframes) flattened
+ * the way format-comment does. Page-controlled text, so newlines are folded
+ * into spaces: a raw newline could start a `::error::` workflow command.
+ */
+function selectorsOf(violation) {
+  return (violation.nodes ?? []).map((node) => {
+    const target = Array.isArray(node?.target) ? node.target.flat(Infinity).join(" ") : String(node?.target ?? "");
+    return target.replace(/\s*[\r\n]+\s*/g, " ");
+  });
+}
+
+function capped(selectors) {
+  return { shown: selectors.slice(0, MAX_SELECTORS_PER_VIOLATION), hidden: Math.max(0, selectors.length - MAX_SELECTORS_PER_VIOLATION) };
+}
+
+/**
+ * Builds a human-readable summary of every violation, grouped by route.
+ * Each line is `rule id: selector | selector`, Portfolio's own failure
+ * message, so a red run says which elements broke without a PR comment (a
+ * fork PR gets none).
  * @param {{ route: string, violations: object[] }[]} entries
  * @returns {string|null} null when every route is clean
  */
@@ -138,16 +158,47 @@ export function summarizeViolations(entries) {
   return withViolations
     .map((entry) => {
       const lines = entry.violations
-        .map(
-          (v) =>
-            `  - [${v.impact ?? "unknown"}] ${v.id}: ${(v.nodes ?? []).length} node(s) -- ${v.help}${
-              v.helpUrl ? ` (${v.helpUrl})` : ""
-            }`
-        )
+        .map((v) => {
+          const { shown, hidden } = capped(selectorsOf(v));
+          const more = hidden > 0 ? ` (+${hidden} more)` : "";
+          const help = String(v.help ?? "").replace(/\s*[\r\n]+\s*/g, " ");
+          return `  - ${v.id}: ${shown.join(" | ")}${more} -- [${v.impact ?? "unknown"}] ${help}${
+            v.helpUrl ? ` (${v.helpUrl})` : ""
+          }`;
+        })
         .join("\n");
       return `${entry.route}:\n${lines}`;
     })
     .join("\n\n");
+}
+
+// Selectors, routes and rule ids are page-controlled text. Backticks and
+// newlines are what let one escape a markdown code span, so they become spaces.
+const codeSpan = (text) => `\`${String(text).replace(/[`\r\n]+/g, " ").trim() || " "}\``;
+
+/**
+ * The job summary body: the same content as summarizeViolations, as markdown
+ * with every page-controlled value in a code span.
+ * @param {{ route: string, violations: object[] }[]} entries
+ * @returns {string|null} null when every route is clean
+ */
+export function summaryMarkdown(entries) {
+  const withViolations = entries.filter((entry) => entry.violations.length > 0);
+
+  if (withViolations.length === 0) {
+    return null;
+  }
+
+  const sections = withViolations.map((entry) => {
+    const items = entry.violations.map((v) => {
+      const { shown, hidden } = capped(selectorsOf(v));
+      const more = hidden > 0 ? ` (+${hidden} more)` : "";
+      return `- ${codeSpan(v.id)}: ${shown.map(codeSpan).join(" | ")}${more}`;
+    });
+    return `### ${codeSpan(entry.route)}\n\n${items.join("\n")}`;
+  });
+
+  return `## Axe accessibility violations\n\n${sections.join("\n\n")}\n`;
 }
 
 /**
@@ -173,6 +224,16 @@ export async function run() {
       core.info(`No axe violations for ${entry.route}`);
     } else {
       core.warning(`${entry.violations.length} axe violation(s) for ${entry.route}`);
+    }
+  }
+
+  const text = summarizeViolations(entries);
+  if (text) {
+    core.info(text);
+    // summary.write() throws without GITHUB_STEP_SUMMARY (a local run), and a
+    // violation is a result, not a failure of this step.
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      await core.summary.addRaw(summaryMarkdown(entries), true).write();
     }
   }
 
