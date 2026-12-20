@@ -310,6 +310,10 @@ reads that text and the API only fills in when it has none.
 > **Setup:** add your APILayer key as a repository secret named `APILAYER_API_KEY`. A free key is
 > available at [apilayer.com](https://apilayer.com/marketplace/resume_parser-api).
 
+> **Node 22 or newer:** the action runs on the runner's own `node`. unpdf 3 needs the `Iterator`
+> global, so on Node 20 PDF text extraction fails with a warning and the score drops. GitHub-hosted
+> `ubuntu-latest` runners ship Node 22. If a workflow pins `actions/setup-node`, use 22 or newer.
+
 ### Tests
 
 ```bash
