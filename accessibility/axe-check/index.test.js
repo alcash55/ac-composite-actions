@@ -261,6 +261,14 @@ describe('summarizeViolations', () => {
     );
   });
 
+  it('prints a placeholder for a violation with no nodes', () => {
+    const summary = summarizeViolations([{ route: '/', violations: [{ ...VIOLATION, nodes: [] }] }]);
+    expect(summary).toContain('image-alt: (no nodes) --');
+    expect(summaryMarkdown([{ route: '/', violations: [{ ...VIOLATION, nodes: [] }] }])).toContain(
+      '- `image-alt`: (no nodes)'
+    );
+  });
+
   it('caps the selector list and says how many were hidden', () => {
     const total = MAX_SELECTORS_PER_VIOLATION + 7;
     const nodes = Array.from({ length: total }, (_, i) => ({ target: [`#n${i}`] }));
@@ -379,6 +387,17 @@ describe('run', () => {
       expect(markdown).toContain('`img.hero` | `img.logo`');
       expect(core.summary.write).toHaveBeenCalledOnce();
       expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    it('sets AXE_VIOLATIONS even when the job summary cannot be written', async () => {
+      const entries = [{ route: '/', violations: [VIOLATION] }];
+      core.summary.write.mockRejectedValueOnce(new Error('EACCES: permission denied'));
+
+      await expect(runWith(entries)).rejects.toThrow('EACCES');
+      expect(core.setOutput, 'setOutput calls after a failed summary write').toHaveBeenCalledWith(
+        'AXE_VIOLATIONS',
+        JSON.stringify(entries)
+      );
     });
 
     it('writes no summary and logs no violation lines on a clean run', async () => {

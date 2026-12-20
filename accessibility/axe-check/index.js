@@ -162,7 +162,7 @@ export function summarizeViolations(entries) {
           const { shown, hidden } = capped(selectorsOf(v));
           const more = hidden > 0 ? ` (+${hidden} more)` : "";
           const help = String(v.help ?? "").replace(/\s*[\r\n]+\s*/g, " ");
-          return `  - ${v.id}: ${shown.join(" | ")}${more} -- [${v.impact ?? "unknown"}] ${help}${
+          return `  - ${v.id}: ${shown.join(" | ") || "(no nodes)"}${more} -- [${v.impact ?? "unknown"}] ${help}${
             v.helpUrl ? ` (${v.helpUrl})` : ""
           }`;
         })
@@ -193,7 +193,7 @@ export function summaryMarkdown(entries) {
     const items = entry.violations.map((v) => {
       const { shown, hidden } = capped(selectorsOf(v));
       const more = hidden > 0 ? ` (+${hidden} more)` : "";
-      return `- ${codeSpan(v.id)}: ${shown.map(codeSpan).join(" | ")}${more}`;
+      return `- ${codeSpan(v.id)}: ${shown.map(codeSpan).join(" | ") || "(no nodes)"}${more}`;
     });
     return `### ${codeSpan(entry.route)}\n\n${items.join("\n")}`;
   });
@@ -227,6 +227,10 @@ export async function run() {
     }
   }
 
+  setOutputs(entries);
+
+  // After setOutputs: an unwritable GITHUB_STEP_SUMMARY throws, and the
+  // output must already be set by then.
   const text = summarizeViolations(entries);
   if (text) {
     core.info(text);
@@ -237,7 +241,6 @@ export async function run() {
     }
   }
 
-  setOutputs(entries);
   return entries;
 }
 

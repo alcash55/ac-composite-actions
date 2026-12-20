@@ -121,7 +121,7 @@ jobs:
           echo "$AXE_VIOLATIONS" | jq -r '
             .[] | select(.violations | length > 0) |
             "\(.route):\n" + (.violations | map(
-              "  - \(.id): " + ([.nodes[]? | (.target | [.. | strings] | join(" ")) | gsub("\\s*[\\r\\n]+\\s*"; " ")] | .[:10] | join(" | "))
+              "  - \(.id): " + ([.nodes[]? | (.target | [.. | strings] | join(" ")) | gsub("\\s*[\\r\\n]+\\s*"; " ")] | .[:10] | join(" | ") | if . == "" then "(no nodes)" else . end)
               + (if (.nodes | length) > 10 then " (+\((.nodes | length) - 10) more)" else "" end)
               + " -- [\(.impact // "unknown")] \(.help)"
             ) | join("\n"))
