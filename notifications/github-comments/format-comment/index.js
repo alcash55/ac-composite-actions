@@ -293,7 +293,8 @@ export function formatAxe(data) {
 const LIGHTHOUSE_CATEGORIES = ['performance', 'accessibility', 'best-practices', 'seo'];
 
 function lighthouseScore(value) {
-  return Number.isFinite(value) ? String(value) : '-';
+  // Display only: float noise like 0.15000000000000002 reads as clutter.
+  return Number.isFinite(value) ? String(Math.round(value * 100) / 100) : '-';
 }
 
 /**
@@ -325,7 +326,7 @@ export function formatLighthouse(data) {
       const scores = entry.scores ?? {};
       const floors = entry.floors ?? {};
       const failures = Object.keys(floors)
-        .filter((category) => !(scores[category] >= floors[category]))
+        .filter((category) => !Number.isFinite(scores[category]) || scores[category] < floors[category])
         .map((category) => `${escapeText(category, 40)} ${lighthouseScore(scores[category])}, floor ${lighthouseScore(floors[category])}`);
       const result = entry.passed === true && failures.length === 0 ? 'pass' : `fail: ${failures.join('; ') || 'below floor'}`;
       // A pipe inside a code span still ends a table cell, so escape it.

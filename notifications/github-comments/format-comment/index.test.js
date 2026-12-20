@@ -296,6 +296,41 @@ describe('formatLighthouse', () => {
     expect(body).toContain('fail: performance 0.81, floor 0.93; accessibility 0.9, floor 1');
   });
 
+  it('names a category with a missing score, even when its floor is 0', () => {
+    const body = formatLighthouse([
+      failing({
+        scores: { performance: 0.97, accessibility: 1, 'best-practices': 1, seo: null },
+        floors: { performance: 0.93, accessibility: 1, 'best-practices': 0.96, seo: 0 },
+      }),
+    ]);
+
+    expect(body).toContain('fail: seo -, floor 0 |');
+    expect(body).not.toContain('below floor');
+  });
+
+  it('names a NaN or absent score as failing', () => {
+    const body = formatLighthouse([
+      failing({
+        scores: { performance: Number.NaN, accessibility: 1, 'best-practices': 1 },
+        floors: { performance: 0, accessibility: 1, 'best-practices': 0.96, seo: 0 },
+      }),
+    ]);
+
+    expect(body).toContain('fail: performance -, floor 0; seo -, floor 0 |');
+  });
+
+  it('rounds displayed scores and floors to two decimals', () => {
+    const body = formatLighthouse([
+      failing({
+        scores: { performance: (0.1 + 0.2) / 2, accessibility: 1, 'best-practices': 1, seo: 1 },
+        floors: { performance: 0.9300000000000001, accessibility: 1, 'best-practices': 0.96, seo: 1 },
+      }),
+    ]);
+
+    expect(body).toContain('| 0.15 | 1 | 1 | 1 | fail: performance 0.15, floor 0.93 |');
+    expect(body).not.toContain('0.15000000000000002');
+  });
+
   it('keeps a hostile url inert', () => {
     const body = formatLighthouse([
       failing({ url: 'http://x/`a`|b\n[click](https://evil.example)\n<img src=x> @bob' }),
