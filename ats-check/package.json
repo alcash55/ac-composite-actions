@@ -19,6 +19,9 @@
     "url": "https://github.com/alcash55/ac-composite-actions/issues"
   },
   "homepage": "https://github.com/alcash55/ac-composite-actions#readme",
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
     "@actions/core": "^3.0.1",
     "form-data": "^4.0.7",
