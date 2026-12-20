@@ -248,7 +248,7 @@ describe('summarizeViolations', () => {
     };
     expect(summarizeViolations([{ route: '/', violations: [violation] }])).toBe(
       [
-        '/:',
+        'Route /:',
         '  - image-alt: img.hero | img.logo -- [critical] Images must have alternate text (https://dequeuniversity.com/rules/axe/image-alt)',
       ].join('\n')
     );
@@ -277,6 +277,29 @@ describe('summarizeViolations', () => {
     expect(summary, `selectors shown for ${total} nodes`).toContain(`#n${MAX_SELECTORS_PER_VIOLATION - 1}`);
     expect(summary).not.toContain(`#n${MAX_SELECTORS_PER_VIOLATION} `);
     expect(summary).toContain('(+7 more)');
+  });
+
+  it('keeps every interpolated field from starting a workflow command line', () => {
+    const evil = (name) => `x\n::error::${name}\u0007\u001b[0m`;
+    const entry = {
+      route: '::error::route-first',
+      violations: [
+        {
+          id: evil('id'),
+          impact: evil('impact'),
+          help: evil('help'),
+          helpUrl: evil('helpUrl'),
+          nodes: [{ target: [evil('target')] }],
+        },
+      ],
+    };
+    const lines = summarizeViolations([entry, { ...entry, route: evil('route') }]).split('\n');
+
+    expect(
+      lines.filter((line) => line.trimStart().startsWith('::')),
+      `lines starting with :: in\n${lines.join('\n')}`
+    ).toEqual([]);
+    expect(lines.join('\n')).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f]/);
   });
 
   it('keeps a newline in a selector from starting a new log line', () => {
@@ -317,6 +340,35 @@ describe('summaryMarkdown', () => {
       '- `image-alt`: `a b|c # Heading [x](http://evil)`'
     );
     expect(md.split('\n').filter((line) => line.startsWith('# '))).toEqual([]);
+  });
+
+  it('folds ASCII control characters out of code spans', () => {
+    const violation = { ...VIOLATION, nodes: [{ target: ['a\u0007b\u001bc\u007fd'] }] };
+    const md = summaryMarkdown([{ route: '/', violations: [violation] }]);
+    expect(md, `summary for control chars: ${JSON.stringify(md)}`).toContain('`a b c d`');
+  });
+});
+
+describe('run log lines', () => {
+  it('folds a hostile route in the per-route info and warning lines', async () => {
+    const route = '/a\n::error::route-injected';
+    writeFileSync(join(tmpDir, 'axe-results.json'), JSON.stringify([
+      { route, violations: [] },
+      { route, violations: [VIOLATION] },
+    ]));
+    process.env.GITHUB_WORKSPACE = tmpDir;
+    process.env.RESULTS_PATH = 'axe-results.json';
+    delete process.env.GITHUB_STEP_SUMMARY;
+
+    await run();
+    delete process.env.RESULTS_PATH;
+
+    const lines = [...core.info.mock.calls, ...core.warning.mock.calls]
+      .flatMap(([text]) => String(text).split('\n'));
+    expect(
+      lines.filter((line) => line.trimStart().startsWith('::')),
+      `log lines for route ${JSON.stringify(route)}`
+    ).toEqual([]);
   });
 });
 
@@ -438,5 +490,30 @@ describe.skipIf(!hasJq)('accessibility-analysis.yml failure step', () => {
     const out = execFileSync('jq', ['-r', jqProgram], { input }).toString();
 
     expect(out, `jq output for ${input}`).toContain('image-alt: img.a | #h .i');
+  });
+
+  it('folds newlines and control characters in every printed field', () => {
+    const doc = parse(
+      readFileSync(new URL('../../.github/workflows/accessibility-analysis.yml', import.meta.url), 'utf-8')
+    );
+    const step = doc.jobs[Object.keys(doc.jobs)[0]].steps.find((st) => st.name === 'Fail on any axe violation');
+    const jqProgram = step.run.match(/jq -r '([\s\S]*?)'\n/)[1];
+    const evil = (name) => `x\n::error::${name}-injected\u0007`;
+
+    const input = JSON.stringify([
+      {
+        route: evil('route'),
+        violations: [{ id: evil('id'), impact: evil('impact'), help: evil('help'), nodes: [{ target: [evil('target')] }] }],
+      },
+      { route: '::error::route-first', violations: [{ id: 'y', help: 'h', nodes: [] }] },
+    ]);
+    const out = execFileSync('jq', ['-r', jqProgram], { input }).toString();
+    const lines = out.split('\n');
+
+    expect(
+      lines.filter((line) => line.trimStart().startsWith('::')),
+      `lines starting with :: in jq output for ${input}:\n${out}`
+    ).toEqual([]);
+    expect(out).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f]/);
   });
 });

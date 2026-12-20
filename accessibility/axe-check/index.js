@@ -126,13 +126,18 @@ export const MAX_SELECTORS_PER_VIOLATION = 10;
 
 /**
  * One selector per node, nested `target` arrays (shadow DOM, iframes) flattened
- * the way format-comment does. Page-controlled text, so newlines are folded
+ * the way format-comment does. Page-controlled text, so control characters are folded
  * into spaces: a raw newline could start a `::error::` workflow command.
  */
+// RESULTS_PATH entries can come from PR code, so every field printed to the
+// runner log is untrusted. A raw newline plus `::error::` is a workflow
+// command; control characters (ESC, BEL) can also forge or hide output.
+const fold = (value) => String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ");
+
 function selectorsOf(violation) {
   return (violation.nodes ?? []).map((node) => {
     const target = Array.isArray(node?.target) ? node.target.flat(Infinity).join(" ") : String(node?.target ?? "");
-    return target.replace(/\s*[\r\n]+\s*/g, " ");
+    return fold(target);
   });
 }
 
@@ -161,20 +166,20 @@ export function summarizeViolations(entries) {
         .map((v) => {
           const { shown, hidden } = capped(selectorsOf(v));
           const more = hidden > 0 ? ` (+${hidden} more)` : "";
-          const help = String(v.help ?? "").replace(/\s*[\r\n]+\s*/g, " ");
-          return `  - ${v.id}: ${shown.join(" | ") || "(no nodes)"}${more} -- [${v.impact ?? "unknown"}] ${help}${
-            v.helpUrl ? ` (${v.helpUrl})` : ""
+          return `  - ${fold(v.id)}: ${shown.join(" | ") || "(no nodes)"}${more} -- [${fold(v.impact ?? "unknown")}] ${fold(v.help)}${
+            v.helpUrl ? ` (${fold(v.helpUrl)})` : ""
           }`;
         })
         .join("\n");
-      return `${entry.route}:\n${lines}`;
+      // "Route" prefix: a route of "::error::x" must not start a log line.
+      return `Route ${fold(entry.route)}:\n${lines}`;
     })
     .join("\n\n");
 }
 
 // Selectors, routes and rule ids are page-controlled text. Backticks and
 // newlines are what let one escape a markdown code span, so they become spaces.
-const codeSpan = (text) => `\`${String(text).replace(/[`\r\n]+/g, " ").trim() || " "}\``;
+const codeSpan = (text) => `\`${fold(text).replace(/`+/g, " ").trim() || " "}\``;
 
 /**
  * The job summary body: the same content as summarizeViolations, as markdown
@@ -221,9 +226,9 @@ export async function run() {
 
   for (const entry of entries) {
     if (entry.violations.length === 0) {
-      core.info(`No axe violations for ${entry.route}`);
+      core.info(`No axe violations for ${fold(entry.route)}`);
     } else {
-      core.warning(`${entry.violations.length} axe violation(s) for ${entry.route}`);
+      core.warning(`${entry.violations.length} axe violation(s) for ${fold(entry.route)}`);
     }
   }
 

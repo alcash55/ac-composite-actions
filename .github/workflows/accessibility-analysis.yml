@@ -119,11 +119,12 @@ jobs:
 
           echo "::error::Axe found $total accessibility violation(s):"
           echo "$AXE_VIOLATIONS" | jq -r '
+            def fold: (. // "") | tostring | explode | map(if . < 32 or . == 127 then 32 else . end) | implode;
             .[] | select(.violations | length > 0) |
-            "\(.route):\n" + (.violations | map(
-              "  - \(.id): " + ([.nodes[]? | (.target | [.. | strings] | join(" ")) | gsub("\\s*[\\r\\n]+\\s*"; " ")] | .[:10] | join(" | ") | if . == "" then "(no nodes)" else . end)
+            "Route \(.route | fold):\n" + (.violations | map(
+              "  - \(.id | fold): " + ([.nodes[]? | (.target | [.. | strings] | join(" ") | fold)] | .[:10] | join(" | ") | if . == "" then "(no nodes)" else . end)
               + (if (.nodes | length) > 10 then " (+\((.nodes | length) - 10) more)" else "" end)
-              + " -- [\(.impact // "unknown")] \(.help)"
+              + " -- [\((.impact // "unknown") | fold)] \(.help | fold)"
             ) | join("\n"))
           '
           exit 1
