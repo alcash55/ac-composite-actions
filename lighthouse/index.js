@@ -1,7 +1,7 @@
 import { spawn } from "child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join, resolve } from "path";
+import { isAbsolute, join, relative, resolve } from "path";
 import * as core from "@actions/core";
 
 // Fixed on purpose: not an input, so PWA or a future category never joins a run.
@@ -30,6 +30,9 @@ function parseFloor(env, name) {
  * throws: a misconfigured caller must fail loudly, not pass on a default.
  */
 export function readConfig(env = process.env) {
+  // Whitespace-only counts as unset for every optional string input.
+  const text = (name, fallback) => (env[name] ?? "").trim() || fallback;
+
   const baseUrl = (env.BASE_URL ?? "").trim();
   if (!baseUrl) throw new Error("BASE_URL is required, the URL of the running site");
   // "localhost:4173" parses as a URL with protocol "localhost:", so check the protocol too.
@@ -47,7 +50,7 @@ export function readConfig(env = process.env) {
   if (routes.length === 0) throw new Error("ROUTES is required, a space delimited list of paths");
 
   // Blank means "not set": an all-whitespace value would otherwise audit nothing and report green.
-  const formFactors = (env.FORM_FACTORS ?? "").split(/\s+/).filter(Boolean);
+  const formFactors = text("FORM_FACTORS", "").split(/\s+/).filter(Boolean);
   if (formFactors.length === 0) formFactors.push(...FORM_FACTORS);
   const duplicate = formFactors.find((factor, i) => formFactors.indexOf(factor) !== i);
   if (duplicate) throw new Error(`FORM_FACTORS has duplicate value "${duplicate}", each form factor writes one report folder`);
@@ -57,14 +60,26 @@ export function readConfig(env = process.env) {
     }
   }
 
-  const runsRaw = (env.RUNS || "3").trim();
+  const runsRaw = text("RUNS", "3");
   if (!/^\d+$/.test(runsRaw) || Number(runsRaw) < 1) {
     throw new Error(`RUNS must be a whole number of 1 or more, got "${runsRaw}"`);
   }
 
-  const aggregation = env.AGGREGATION || "median-run";
+  const aggregation = text("AGGREGATION", "median-run");
   if (!AGGREGATIONS.includes(aggregation)) {
     throw new Error(`AGGREGATION must be one of ${AGGREGATIONS.join(", ")}, got "${aggregation}"`);
+  }
+
+  // The results folder is deleted before each run, so it must be a folder
+  // inside the checkout, never the checkout itself or anything outside it.
+  const workspace = env.GITHUB_WORKSPACE ?? process.cwd();
+  const resultsDir = env.RESULTS_DIR === undefined ? ".lighthouseci/results" : env.RESULTS_DIR.trim();
+  const resolvedResults = resolve(workspace, resultsDir);
+  const inside = relative(workspace, resolvedResults);
+  if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) {
+    throw new Error(
+      `RESULTS_DIR must be a folder inside the workspace, got "${resultsDir}" which resolves to ${resolvedResults} (workspace ${resolve(workspace)})`,
+    );
   }
 
   return {
@@ -73,9 +88,9 @@ export function readConfig(env = process.env) {
     formFactors,
     runs: Number(runsRaw),
     aggregation,
-    chromeFlags: env.CHROME_FLAGS || "--no-sandbox --headless=new",
-    lhciVersion: env.LHCI_VERSION || "0.15.1",
-    resultsDir: env.RESULTS_DIR || ".lighthouseci/results",
+    chromeFlags: text("CHROME_FLAGS", "--no-sandbox --headless=new"),
+    lhciVersion: text("LHCI_VERSION", "0.15.1"),
+    resultsDir,
     floors: Object.fromEntries(CATEGORIES.map((c) => [c, parseFloor(env, FLOOR_INPUTS[c])])),
   };
 }
@@ -118,7 +133,8 @@ export function evaluateScores(scores, floors) {
   }));
 }
 
-const show = (n) => Number(n.toFixed(2));
+// 4 decimals: at 2, a 0.896 score under a 0.9 floor would print "0.9 is below the floor of 0.9".
+const show = (n) => Number(n.toFixed(4));
 
 export function failureMessage(entries) {
   return entries
@@ -136,9 +152,11 @@ export function failureMessage(entries) {
     .join("\n");
 }
 
+// Matches @lhci/utils assertions.js: pessimistic fails on any non-finite run,
+// every other method asserts over the finite ones.
 function aggregate(values, aggregation) {
   const sorted = values.filter(Number.isFinite).sort((x, y) => x - y);
-  if (sorted.length === 0) return null;
+  if (sorted.length === 0 || (aggregation === "pessimistic" && sorted.length !== values.length)) return null;
   const mid = sorted.length >> 1;
   if (aggregation === "pessimistic") return sorted[0];
   if (aggregation === "optimistic") return sorted[sorted.length - 1];
@@ -164,12 +182,12 @@ export function readManifestScores(outputDir, aggregation = "median-run") {
       const rep = runs.find((r) => r.isRepresentativeRun) ?? runs[0];
       return {
         url,
-        scores: Object.fromEntries(CATEGORIES.map((c) => [c, Number.isFinite(rep.summary[c]) ? rep.summary[c] : null])),
+        scores: Object.fromEntries(CATEGORIES.map((c) => [c, Number.isFinite(rep.summary?.[c]) ? rep.summary[c] : null])),
       };
     }
     return {
       url,
-      scores: Object.fromEntries(CATEGORIES.map((c) => [c, aggregate(runs.map((r) => r.summary[c]), aggregation)])),
+      scores: Object.fromEntries(CATEGORIES.map((c) => [c, aggregate(runs.map((r) => r.summary?.[c]), aggregation)])),
     };
   });
 }

@@ -67,7 +67,9 @@ outputs:
     description: >
       JSON array with one { url, formFactor, scores, floors, passed } entry
       per URL and form factor. Scores and floors run from 0 to 1. Always
-      valid JSON, "[]" when nothing ran.
+      valid JSON, "[]" when nothing ran. When lhci errors for one form factor,
+      the entries from the form factors that did score are still emitted, so
+      the array is partial rather than "[]" and the job fails.
     value: ${{ steps.lighthouse.outputs.LIGHTHOUSE_RESULTS }}
   REPORT_PATH:
     description: Absolute path of the folder holding the per form factor reports.
@@ -91,15 +93,21 @@ runs:
     # The same Playwright version accessibility/axe-check locks, so one
     # browser binary serves both actions.
     - name: Install Chromium
-      # Skip the multi-minute download when the audit step is about to reject
-      # the inputs anyway, the way accessibility/axe-check gates its install.
-      if: ${{ inputs.ROUTES != '' && inputs.BASE_URL != '' }}
       shell: bash
+      # Skip the multi-minute download when the audit step is about to reject
+      # the inputs anyway. Checked in the shell, not an `if:`, so a value of
+      # only whitespace counts as empty too.
       run: |
+        if [ -z "${ROUTES//[[:space:]]/}" ] || [ -z "${BASE_URL//[[:space:]]/}" ]; then
+          echo "ROUTES or BASE_URL is empty, skipping the Chromium install"
+          exit 0
+        fi
         cd "$ACTION_PATH"
         npx --yes playwright install --with-deps chromium
       env:
         ACTION_PATH: ${{ github.action_path }}
+        ROUTES: ${{ inputs.ROUTES }}
+        BASE_URL: ${{ inputs.BASE_URL }}
 
     - name: Lighthouse audit
       id: lighthouse

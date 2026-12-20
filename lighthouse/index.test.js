@@ -128,6 +128,41 @@ describe('readConfig FORM_FACTORS fallback', () => {
   });
 });
 
+describe('readConfig RESULTS_DIR safety', () => {
+  const WS = '/work/repo';
+  const dir = (value) => () => readConfig({ ...BASE, GITHUB_WORKSPACE: WS, RESULTS_DIR: value });
+
+  it.each(['.', '', '  ', '../x', '/etc/lh', '/work/repo', 'out/../..'])('rejects %j and names the input and resolved path', (value) => {
+    expect(dir(value)).toThrow(/RESULTS_DIR.*\/(work|etc)/);
+  });
+
+  it.each(['.lighthouseci/results', 'out/lh', '/work/repo/out'])('accepts %j', (value) => {
+    expect(dir(value)).not.toThrow();
+  });
+
+  it('runAudits never deletes outside the workspace: run() fails before lhci for ".."', async () => {
+    const lhci = vi.fn();
+    await run({ ...BASE, RESULTS_DIR: '..', GITHUB_WORKSPACE: mkdtempSync(join(tmpdir(), 'lh-ws-')) }, { lhci, chromePath: '/c' });
+    expect(lhci).not.toHaveBeenCalled();
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/RESULTS_DIR/));
+  });
+});
+
+describe('readConfig whitespace inputs', () => {
+  it.each(['RUNS', 'AGGREGATION', 'LHCI_VERSION', 'CHROME_FLAGS'])('%s of spaces behaves like unset', (name) => {
+    expect(readConfig({ ...BASE, [name]: '   ' })).toEqual(readConfig(BASE));
+  });
+
+  it('trims padded values', () => {
+    const c = readConfig({ ...BASE, AGGREGATION: ' pessimistic ', LHCI_VERSION: ' 0.15.1 ', CHROME_FLAGS: ' --no-sandbox ' });
+    expect([c.aggregation, c.lhciVersion, c.chromeFlags]).toEqual(['pessimistic', '0.15.1', '--no-sandbox']);
+  });
+
+  it.each(['ROUTES', 'BASE_URL'])('%s of spaces is rejected as missing', (name) => {
+    expect(() => readConfig({ ...BASE, [name]: '   ' })).toThrow(new RegExp(name));
+  });
+});
+
 describe('buildLhciConfig', () => {
   const config = readConfig(BASE);
 
@@ -195,12 +230,12 @@ describe('failureMessage', () => {
     expect(msg).not.toMatch(/undefined|null|NaN/);
   });
 
-  it('rounds displayed scores to 2 decimals', () => {
+  it('rounds displayed scores to 4 decimals so a score and a floor that differ never print the same', () => {
     const msg = failureMessage([
-      { url: 'u', formFactor: 'mobile', scores: { ...GOOD, performance: 0.8123456 }, floors: FLOORS, passed: false },
+      { url: 'u', formFactor: 'mobile', scores: { ...GOOD, performance: 0.8123456, seo: 0.896 }, floors: FLOORS, passed: false },
     ]);
-    expect(msg).toContain('performance 0.81 is below');
-    expect(msg).not.toContain('0.8123');
+    expect(msg).toContain('performance 0.8123 is below');
+    expect(msg).toContain('seo 0.896 is below the floor of 0.9');
   });
 
   it('names the form factor, url, category, score and floor of each miss', () => {
@@ -262,7 +297,7 @@ describe('readManifestScores', () => {
     });
   });
 
-  it('ignores non-finite runs, and scores null when no run has a number', () => {
+  it('optimistic ignores non-finite runs, and scores null when no run has a number', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lh-nan-'));
     const run = (performance, seo) => ({
       url: 'http://x/',
@@ -270,10 +305,30 @@ describe('readManifestScores', () => {
       summary: { performance, accessibility: 1, 'best-practices': 1, seo },
     });
     writeFileSync(join(dir, 'manifest.json'), JSON.stringify([run(0.9, null), run(null, null), run(0.7, null)]));
-    const { scores } = readManifestScores(dir, 'pessimistic')[0];
-    expect(scores.performance, 'pessimistic over 0.9, null, 0.7').toBe(0.7);
+    const { scores } = readManifestScores(dir, 'optimistic')[0];
+    expect(scores.performance, 'optimistic over 0.9, null, 0.7').toBe(0.9);
     expect(scores.seo).toBeNull();
     expect(evaluateScores(scores, { ...FLOORS, performance: 0.5 }).map((m) => m.category)).toEqual(['seo']);
+  });
+
+  it('pessimistic: one non-finite run makes the category null, as lhci does', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lh-pess-'));
+    const run = (performance) => ({
+      url: 'http://x/',
+      isRepresentativeRun: false,
+      summary: { performance, accessibility: 1, 'best-practices': 1, seo: 1 },
+    });
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify([run(0.95), run(null), run(0.96)]));
+    expect(readManifestScores(dir, 'pessimistic')[0].scores.performance, 'runs 0.95, null, 0.96').toBeNull();
+    for (const method of ['median', 'optimistic'])
+      expect(readManifestScores(dir, method)[0].scores.performance, method).not.toBeNull();
+  });
+
+  it('a manifest entry with no summary scores null instead of throwing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lh-nosum-'));
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify([{ url: 'http://x/', isRepresentativeRun: true }]));
+    expect(readManifestScores(dir, 'median-run')[0].scores.seo).toBeNull();
+    expect(readManifestScores(dir, 'pessimistic')[0].scores.seo).toBeNull();
   });
 
   it('returns null when lhci wrote no manifest', () => {
@@ -302,7 +357,10 @@ function fakeLhci(scoresByFactor) {
 }
 
 describe('runAudits', () => {
-  const config = () => readConfig({ ...BASE, RESULTS_DIR: join(mkdtempSync(join(tmpdir(), 'lh-run-')), 'results') });
+  const config = () => {
+    const ws = mkdtempSync(join(tmpdir(), 'lh-run-'));
+    return readConfig({ ...BASE, GITHUB_WORKSPACE: ws, RESULTS_DIR: join(ws, 'results') });
+  };
 
   it('returns 4 entries for 2 routes x 2 form factors, each with scores and floors', async () => {
     const { entries, errors } = await runAudits(config(), fakeLhci({ mobile: GOOD, desktop: GOOD }));
@@ -355,6 +413,22 @@ describe('runAudits', () => {
     });
     const { errors } = await runAudits(config(), lhci);
     expect(errors.some((e) => e.includes('http://127.0.0.1:4175/about'))).toBe(true);
+  });
+
+  it('pessimistic with a null run reports a named miss, not an exit-status error', async () => {
+    const lhci = vi.fn(({ outputDir }) => {
+      mkdirSync(outputDir, { recursive: true });
+      const run = (p) => ({ isRepresentativeRun: false, summary: { ...GOOD, performance: p } });
+      const runs = [0.95, null, 0.96].map(run);
+      const urls = ['http://127.0.0.1:4175/', 'http://127.0.0.1:4175/about'];
+      writeFileSync(join(outputDir, 'manifest.json'), JSON.stringify(urls.flatMap((url) => runs.map((r) => ({ ...r, url })))));
+      return { status: 1 };
+    });
+    const cfg = { ...config(), aggregation: 'pessimistic' };
+    const { entries, errors } = await runAudits(cfg, lhci);
+    expect(errors).toEqual([]);
+    expect(entries.every((e) => !e.passed)).toBe(true);
+    expect(failureMessage(entries)).toContain('performance has no score');
   });
 
   it('records an lhci error with no results and keeps going', async () => {
@@ -427,10 +501,35 @@ describe('playwright version', () => {
 });
 
 describe('action.yml gating and final step', () => {
-  it('installs Chromium only when BASE_URL and ROUTES are set', () => {
-    const step = doc.runs.steps.find((s) => s.name === 'Install Chromium');
-    expect(step.if).toMatch(/inputs\.ROUTES != ''/);
-    expect(step.if).toMatch(/inputs\.BASE_URL != ''/);
+  const chromiumStep = doc.runs.steps.find((s) => s.name === 'Install Chromium');
+  const runChromium = (env) => {
+    const bin = mkdtempSync(join(tmpdir(), 'lh-bin-'));
+    const marker = join(bin, 'installed');
+    writeFileSync(join(bin, 'npx'), `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o755 });
+    const r = spawnSync('bash', ['-c', chromiumStep.run], {
+      env: { PATH: `${bin}:${process.env.PATH}`, ACTION_PATH: bin, ...env },
+      encoding: 'utf-8',
+    });
+    return { status: r.status, installed: existsSync(marker) };
+  };
+
+  it.each([
+    [{ ROUTES: '/', BASE_URL: 'http://x' }, true],
+    [{ ROUTES: '', BASE_URL: 'http://x' }, false],
+    [{ ROUTES: '   ', BASE_URL: 'http://x' }, false],
+    [{ ROUTES: '/', BASE_URL: '' }, false],
+    [{ ROUTES: '/', BASE_URL: ' \t ' }, false],
+  ])('Install Chromium with %j installs: %s, and never errors', (env, installed) => {
+    expect(runChromium(env)).toEqual({ status: 0, installed });
+  });
+
+  it('passes ROUTES and BASE_URL to the install step through env', () => {
+    expect(chromiumStep.env.ROUTES).toBe('${{ inputs.ROUTES }}');
+    expect(chromiumStep.env.BASE_URL).toBe('${{ inputs.BASE_URL }}');
+  });
+
+  it('documents that a form-factor lhci error leaves LIGHTHOUSE_RESULTS partial', () => {
+    expect(doc.outputs.LIGHTHOUSE_RESULTS.description).toMatch(/partial/i);
   });
 
   const finalStep = doc.runs.steps.at(-1);
