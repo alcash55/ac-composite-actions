@@ -46,6 +46,7 @@ vi.mock('@axe-core/playwright', () => ({
 
 import * as core from '@actions/core';
 import {
+  DEFAULT_TAGS,
   readConfig,
   loadResultsEntries,
   runAxeSelfDriven,
@@ -103,6 +104,25 @@ describe('action.yml run step invokes the entry point', () => {
   });
 });
 
+// The default lives in three files. A drift means a caller who omits TAGS gets
+// a different rule set depending on whether it uses the action or the workflow.
+describe('TAGS default parity', () => {
+  const root = new URL('../../', import.meta.url);
+  const expected = DEFAULT_TAGS.join(',');
+
+  it('action.yml defaults TAGS to DEFAULT_TAGS', () => {
+    const doc = parse(readFileSync(new URL('./action.yml', import.meta.url), 'utf-8'));
+    expect(doc.inputs.TAGS.default, 'action.yml inputs.TAGS.default').toBe(expected);
+  });
+
+  it('accessibility-analysis.yml defaults TAGS to DEFAULT_TAGS', () => {
+    const doc = parse(
+      readFileSync(new URL('.github/workflows/accessibility-analysis.yml', root), 'utf-8')
+    );
+    expect(doc.on.workflow_call.inputs.TAGS.default, 'workflow inputs.TAGS.default').toBe(expected);
+  });
+});
+
 describe('readConfig', () => {
   it('accepts RESULTS_PATH alone', () => {
     const config = readConfig({ RESULTS_PATH: 'axe-results.json' });
@@ -115,8 +135,13 @@ describe('readConfig', () => {
     expect(config.routes).toEqual(['/', '/about']);
   });
 
-  it('defaults TAGS to wcag2a,wcag2aa', () => {
+  it('defaults TAGS to the five WCAG tags Portfolio runs', () => {
     const config = readConfig({ RESULTS_PATH: 'axe-results.json' });
+    expect(config.tags).toEqual(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']);
+  });
+
+  it('leaves a caller-supplied TAGS untouched', () => {
+    const config = readConfig({ RESULTS_PATH: 'axe-results.json', TAGS: 'wcag2a,wcag2aa' });
     expect(config.tags).toEqual(['wcag2a', 'wcag2aa']);
   });
 

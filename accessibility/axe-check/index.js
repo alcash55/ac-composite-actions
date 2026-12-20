@@ -2,7 +2,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import * as core from "@actions/core";
 
-const DEFAULT_TAGS = ["wcag2a", "wcag2aa"];
+export const DEFAULT_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 /**
  * Reads and validates every environment variable this action depends on.

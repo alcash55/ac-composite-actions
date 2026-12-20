@@ -1,8 +1,8 @@
 name: axe accessibility check
 description: >
-  Runs @axe-core/playwright's WCAG 2 A/AA ruleset either against results a
-  consumer's own e2e job already computed, or by driving its own browser
-  against a running site.
+  Runs @axe-core/playwright's WCAG 2.0, 2.1 and 2.2 A/AA ruleset either
+  against results a consumer's own e2e job already computed, or by driving
+  its own browser against a running site.
 
 inputs:
   RESULTS_PATH:
@@ -33,10 +33,11 @@ inputs:
   TAGS:
     description: >
       Comma delimited axe rule tags for self-driven mode. Defaults to
-      "wcag2a,wcag2aa" so a self-driven run checks the same rule set a
-      consumer supplying RESULTS_PATH is expected to have checked against.
+      "wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa", the five tags Portfolio
+      runs, so a self-driven run checks the same rule set a consumer
+      supplying RESULTS_PATH is expected to have checked against.
     required: false
-    default: "wcag2a,wcag2aa"
+    default: "wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa"
   GH_TOKEN:
     description: Token that can write PR comments. Defaults to the job's GITHUB_TOKEN.
     required: false
