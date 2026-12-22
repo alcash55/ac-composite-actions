@@ -25,8 +25,11 @@ export function runAsEntryPoint(file, env = {}, cwd = undefined) {
     timeout: 30_000,
   });
 
-  if (result.error) {
-    throw result.error;
+  // A null status means node never ran or was killed (missing binary, timeout).
+  // Checking result.error alone breaks under bun 1.1.34, CI's notifications
+  // runner, which also sets it when the child exits non-zero.
+  if (result.status === null) {
+    throw result.error ?? new Error(`${file} exited on signal ${result.signal}`);
   }
 
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
