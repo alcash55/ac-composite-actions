@@ -743,10 +743,10 @@ undici@^6.23.0:
   resolved "https://registry.yarnpkg.com/undici/-/undici-6.28.1.tgz#aa9d2c44aef3840bef80216f2a50f337543a3fbd"
   integrity sha512-zWpdTVD54H48CIybL0rWQ3ukpb9d23wM7eH5RtfdmeP70cWHNjtfo7P4vZX+5CoDcO53J4Pu5uXp7lNfjc6DRA==
 
-unpdf@^3.0.0:
-  version "3.0.0"
-  resolved "https://registry.yarnpkg.com/unpdf/-/unpdf-3.0.0.tgz#ecac739ada5b7d7e6b3776fdbb9a5135084207de"
-  integrity sha512-mhQzkhOZIB13g/zXCjxKBU26ymcBZvO1NJc9rYTseut8Byo9N84oPG9f7z9KI5Q9DjIvLA+R+yTo6cwRzA+lGA==
+unpdf@^3.1.0:
+  version "3.1.0"
+  resolved "https://registry.yarnpkg.com/unpdf/-/unpdf-3.1.0.tgz#d5bfbb867560688211abb439036ab0bbc518d1e6"
+  integrity sha512-QR8UEfSvfKoj6dJ94p9Ao91ozcyGQlUHwYs3/ev0fYXW++WMBo7KFQYQ9VAvnDzbx+WHeaf/ZsacUaUqnWfhYg==
 
 vite-node@2.1.9:
   version "2.1.9"
