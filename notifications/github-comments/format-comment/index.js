@@ -11,12 +11,16 @@
  */
 
 import * as core from '@actions/core';
+import { pathToFileURL } from 'node:url';
 
 /**
  * GitHub rejects comment bodies over 65536 characters. Same budget as
  * format-message, leaving room for the marker and the truncation notice.
  */
 export const MAX_BODY_LENGTH = 60000;
+
+/** Room kept free for the "N more not shown" notice joinWithinLimit appends. */
+const NOTICE_RESERVE = 200;
 
 const MAX_SELECTORS_PER_VIOLATION = 3;
 const MAX_TEXT_LENGTH = 200;
@@ -97,7 +101,7 @@ export function joinWithinLimit(header, blocks, noun, limit = MAX_BODY_LENGTH) {
 
   for (const block of blocks) {
     // Reserve room for the notice so appending it cannot push us over.
-    if (length + block.length + 200 > limit) {
+    if (length + block.length + NOTICE_RESERVE > limit) {
       break;
     }
     lines.push(block);
@@ -199,7 +203,13 @@ export function lineUrl({ repo, sha } = {}, file, line) {
  * @returns {string} markdown, '' when there are no spelling errors
  */
 export function formatSpellcheck(data, context = {}) {
-  if (!Array.isArray(data) || data.length === 0) {
+  // Wrong-shape data throws. Treating it as clean deleted the last real
+  // comment whenever the checker's output format drifted.
+  if (!Array.isArray(data) || data.some((entry) => typeof entry?.file !== 'string')) {
+    throw new Error('Spellcheck data must be an array of { file, output }.');
+  }
+
+  if (data.length === 0) {
     return '';
   }
 
@@ -249,9 +259,11 @@ export function formatSpellcheck(data, context = {}) {
  * @returns {string} markdown, '' when no route has a violation
  */
 export function formatAxe(data) {
-  const routes = (Array.isArray(data) ? data : []).filter(
-    (entry) => Array.isArray(entry?.violations) && entry.violations.length > 0
-  );
+  if (!Array.isArray(data) || data.some((entry) => !Array.isArray(entry?.violations))) {
+    throw new Error('Axe data must be an array of { route, violations }.');
+  }
+
+  const routes = data.filter((entry) => entry.violations.length > 0);
 
   if (routes.length === 0) {
     return '';
@@ -315,9 +327,8 @@ export function formatAts(data) {
   const resume = cleanText(data.ATS_RESUME, 100);
   const subject = resume ? ` (${escapeText(resume, 100)})` : '';
 
-  return [`## ATS check${subject}: ${passed ? 'passed' : 'needs work'} (${score}/100)`, '', body]
-    .join('\n')
-    .slice(0, MAX_BODY_LENGTH);
+  const lines = [`## ATS check${subject}: ${passed ? 'passed' : 'needs work'} (${score}/100)`, ''];
+  return joinWithinLimit(lines, body.split('\n'), 'report line(s)');
 }
 
 /**
@@ -342,15 +353,32 @@ export function formatFailure(data) {
   return [heading, '', `⚠️ The workflow failed before it could finish. See the ${run} for details.`].join('\n');
 }
 
+/**
+ * @param {unknown} data - the redacted FINDINGS array, or the reporter's
+ *   { findings, total } when the artifact holds only the first 100
+ * @returns {string} markdown, '' when there are no findings
+ */
 export function formatSecrets(data) {
   const findings = Array.isArray(data) ? data : data?.findings;
   const total = Array.isArray(data) ? data.length : data?.total;
-  if (!Array.isArray(findings) || !Number.isInteger(total) || total < findings.length) throw new Error('Secret scan data must contain findings and a total.');
-  if (!total) return '';
-  const header = ['# Secret scan', '', `${total} finding(s). Rotate any live credentials.`, ''];
-  if (total > findings.length) header.push(`Showing the first ${findings.length} findings. See the job summary for the scan result.`, '');
-  return joinWithinLimit(header,
-    findings.map((f) => `${codeSpan(f.file)}:${codeSpan(f.line)} | Rule ${codeSpan(f.rule)} | Commit ${codeSpan(f.commit)} | [REDACTED]`), 'findings');
+
+  if (!Array.isArray(findings) || !Number.isInteger(total) || total < findings.length) {
+    throw new Error('Secret scan data must contain findings and a total.');
+  }
+
+  if (!total) {
+    return '';
+  }
+
+  const header = ['## Secret scan', '', `${total} finding(s). Rotate any live credentials.`, ''];
+  if (total > findings.length) {
+    header.push(`Showing the first ${findings.length} findings. See the job summary for the scan result.`, '');
+  }
+
+  const blocks = findings.map(
+    (f) => `- ${codeSpan(f.file)}:${codeSpan(f.line)} | Rule ${codeSpan(f.rule)} | Commit ${codeSpan(f.commit)} | [REDACTED]`
+  );
+  return joinWithinLimit(header, blocks, 'findings');
 }
 
 const FORMATTERS = {
@@ -377,7 +405,13 @@ export function formatComment(kind, rawData, context = {}) {
   }
 
   if (!rawData || !rawData.trim()) {
-    return '';
+    // Only a failure notice is cleared with empty DATA, on purpose, by a
+    // workflow that succeeded. A checker kind with no data means its step set
+    // no output, and clearing the comment then would hide that.
+    if (kind === 'failure') {
+      return '';
+    }
+    throw new Error(`DATA for ${kind} is empty. The checker step set no output.`);
   }
 
   return formatter(parseJson(rawData, kind), context);
@@ -389,9 +423,9 @@ export function run(env = process.env) {
   return body;
 }
 
-// Only self-execute as the action entrypoint; importing for tests must not
-// touch the environment.
-if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead made the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     run();
   } catch (e) {

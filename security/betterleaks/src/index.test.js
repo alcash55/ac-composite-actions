@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-process.env.NODE_ENV = 'test';
 const { scanOptions, scan, summary, verifyChecksum, install, reportFindings } = await import('./index.js');
 const key = 'AKIA' + 'Q7WE2R3TY4U5I6OP';
 const credentials = `AWS_ACCESS_KEY_ID=${key}\nAWS_SECRET_ACCESS_KEY=${'aB3dE5gH7jK9mN2pQ4sT6vW8yZ0cF1iL3oR5uX7z'}\n`;
@@ -78,7 +77,10 @@ test('maximum Unicode metadata stays below the reporter and environment byte lim
 });
 
 const binary = process.env.BETTERLEAKS_TEST_BINARY;
-test('real scanner: full finds old secret, diff ignores it, new key fails and allowlist suppresses it', { skip: !binary }, (t) => {
+// Local runs may skip without a binary. CI installs one first, so a missing
+// binary there is a broken install step, not a reason to pass.
+test('real scanner: full finds old secret, diff ignores it, new key fails and allowlist suppresses it', { skip: !binary && !process.env.CI && 'set BETTERLEAKS_TEST_BINARY to run' }, (t) => {
+  assert.ok(binary, 'BETTERLEAKS_TEST_BINARY is unset in CI. The install step did not export it.');
   const f = fixture(t);
   const base = f.commit('old.env', credentials);
   f.commit('clean.txt', 'hello');

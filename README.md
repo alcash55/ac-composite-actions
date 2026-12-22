@@ -356,6 +356,8 @@ Parses a resume PDF and scores its ATS (Applicant Tracking System) compatibility
 | `GH_TOKEN`, `GITHUB_ORG`, `PR_NUMBER` | — | Comment target overrides, see [PR comments](#pr-comments-from-checker-actions) |
 
 A score below the threshold sets `ATS_PASSED` to `false` and logs a warning. It does not fail the job.
+A PDF the action can't read text from fails the job before the API is called, as does any non-OK
+API response.
 
 ### Outputs
 
@@ -518,6 +520,10 @@ only reports `AXE_VIOLATIONS`. Whether that fails a job is a caller decision:
 action, does gate on it, because a11y violations are a defect the check exists to catch, not a
 style nit like a typo.
 
+A `RESULTS_PATH` file that lists no routes fails the step, since it means nothing was checked.
+In self-driven mode each route loads to the `load` event, then gets up to 10 seconds to go network
+idle. A route still busy after that is scanned as it was and logged as a warning.
+
 ### Inputs
 
 | Input | Required | Default | Description |
@@ -610,13 +616,13 @@ the comment by adding nothing. Call it directly only to comment on output from y
 | Input | Required | Default | Description |
 |---|---|---|---|
 | `KIND` | ✅ | — | `spellcheck`, `axe`, `ats`, `secrets`, or `failure` (a workflow's failure notice). Also names the comment's hidden marker |
-| `DATA` | ✅ | — | The checker's JSON output (`ats`: `toJSON(steps.<id>.outputs)`; `failure`: `{workflow, subject, run_url}`). Empty or clean removes the old comment |
+| `DATA` | ✅ | — | The checker's JSON output (`ats`: `toJSON(steps.<id>.outputs)`; `failure`: `{workflow, subject, run_url}`). Clean (`[]`, or a passing ATS result) removes the old comment. Empty fails the step, since it means the check step set no output. `failure` is the one kind that accepts empty |
 | `COMMENT_KEY` | — | — | Slugified and appended to the marker (`KIND` `ats` + key `fullstack` = `ats-fullstack`), so one check run several times on a PR keeps one comment per run |
 | `COMMENT_ON_PR` | — | `true` | `false` turns commenting off |
 | `GH_TOKEN` | — | the job's `GITHUB_TOKEN` | Token that can write PR comments |
 | `GITHUB_ORG` | — | the running repo | `<owner>/<repo>` |
 | `PR_NUMBER` | — | the triggering PR | Pull request number. Setting it lets a `workflow_run` reporter comment, since its own event is not a PR event |
-| `FAIL_ON_ERROR` | — | `false` | `true` fails the job when the comment can't be posted. A reporter that has nothing else to do sets it so a failed post is visible |
+| `FAIL_ON_ERROR` | — | `false` | Other errors always fail the job. `true` also fails it when GitHub refuses the write (403 or 404), which otherwise only warns. A reporter that has nothing else to do sets it so a failed post is visible |
 
 It runs the committed `notifications/dist` bundles by relative path rather than through
 `uses: .../notifications@main`, so the action and its scripts always come from the same ref.
@@ -705,9 +711,11 @@ request on their own, so the author sees what failed without opening the run log
   their writes. The API offers no atomic head-check-and-write operation, so callers
   should also cancel older runs using a concurrency group per PR and check. The
   resume workflow includes the resume path so matrix variants stay independent.
-- **It never fails the check.** A missing permission, a fork PR, or an API error becomes a
-  warning and the step goes on.
-- **Size limit:** the checker output reaches the formatter as an environment variable, and Linux caps one at 128 KB. A larger result (thousands of misspelled files) makes the format step fail with `Argument list too long`, which is tolerated: the check stays green and the comment is not updated.
+- **A refused write warns. Anything else fails the check.** GitHub answering 403 or 404 means
+  the token can't write here (no `pull-requests: write`, or a fork PR), so the step warns and goes
+  on. A formatter error, bad `DATA`, or any other API error fails the job, because hiding those
+  left stale or missing comments nobody noticed.
+- **Size limit:** the checker output reaches the formatter as an environment variable, and Linux caps one at 128 KB. A larger result (thousands of misspelled files) makes the format step fail with `Argument list too long`, and that fails the job.
 - **Permission:** the calling job needs `pull-requests: write` for the default `GITHUB_TOKEN`.
 - **Escaping:** filenames, words, and selectors come from the PR, so they go inside code spans with
   a fence that cannot be closed early, and axe help text is escaped. Only `https` help links are kept.
@@ -760,6 +768,24 @@ jobs:
     secrets:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       APILAYER_API_KEY: ${{ secrets.APILAYER_API_KEY }}
+```
+
+### `node-ci.yml`
+
+Installs with `PACKAGE_MANAGER` (`npm` by default, and it must match the committed lockfile),
+then runs the `lint`, `typecheck`, `test`, and `build`
+scripts from `package.json`. A missing script fails the run, so a renamed or deleted script can't
+turn a check off quietly. A project that really has no such script lists it in `SKIP_SCRIPTS`
+(space-separated, such as `"typecheck build"`). Listing a script that does exist also fails, so
+the skip list can't go stale. npm projects need a committed `package-lock.json`, because the
+workflow runs `npm ci`.
+
+```yaml
+jobs:
+  ci:
+    uses: alcash55/ac-composite-actions/.github/workflows/node-ci.yml@main
+    with:
+      SKIP_SCRIPTS: "typecheck" # optional
 ```
 
 ### `portfolio-message.yml`
@@ -924,7 +950,7 @@ Two carve-outs, both for concrete reasons rather than left for later:
   action's own docs already recommend) never reaches that import at all, so it bundles cleanly and
   needs no install of its own.
 - **`markdown-checks/spellcheck` isn't bundled at all.** It shells out to the `cspell` CLI
-  (`execSync`) rather than importing it as a library, so `cspell` and its dictionaries stay a real
+  (`spawnSync`, then a check that its summary counted the file) rather than importing it as a library, so `cspell` and its dictionaries stay a real
   install no matter what happens to this action's own thin JS glue (`@actions/core`,
   `@octokit/rest`) — there's nothing for a bundle to buy here, and bundling just the glue would add
   a second install path for no real savings, since `cspell` is the expensive part and is needed on

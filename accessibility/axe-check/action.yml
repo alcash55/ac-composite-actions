@@ -62,9 +62,10 @@ inputs:
       Post the result as a pull request comment when the workflow is
       triggered by pull_request or pull_request_target, update it in place on
       later runs, and remove it once the check is clean. Set to "false" to
-      turn it off. Commenting never fails the check: without
-      `pull-requests: write` (or on a fork PR, which gets a read-only token)
-      the action warns and continues.
+      turn it off. A refused comment write only warns: that covers a token
+      without `pull-requests: write` and a fork PR's read-only token. Any
+      other comment error, such as a formatter bug or a GitHub outage, fails
+      the job.
     required: false
     default: "true"
 
@@ -92,9 +93,10 @@ runs:
       # the check step for why).
       if: ${{ inputs.RESULTS_PATH == '' }}
       run: |
-        cd ${{ github.action_path }}
+        cd "$ACTION_PATH"
         yarn install --frozen-lockfile --production --non-interactive
       env:
+        ACTION_PATH: ${{ github.action_path }}
         # Only the self-driven path (no RESULTS_PATH) needs a browser at
         # all, and that is installed explicitly below — a RESULTS_PATH
         # caller never pays for it.
@@ -110,8 +112,10 @@ runs:
       # minutes to reach the same error.
       if: ${{ inputs.RESULTS_PATH == '' && inputs.BASE_URL != '' }}
       run: |
-        cd ${{ github.action_path }}
+        cd "$ACTION_PATH"
         npx --yes playwright install --with-deps chromium
+      env:
+        ACTION_PATH: ${{ github.action_path }}
 
     - name: ♿ Axe Accessibility Check
       id: axe_check
@@ -127,12 +131,13 @@ runs:
       # PR and fails if it has drifted.
       run: |
         if [ -n "$RESULTS_PATH" ]; then
-          node "${{ github.action_path }}/dist/index.js"
+          node "$ACTION_PATH/dist/index.js"
         else
-          cd ${{ github.action_path }}
+          cd "$ACTION_PATH"
           node index.js
         fi
       env:
+        ACTION_PATH: ${{ github.action_path }}
         RESULTS_PATH: ${{ inputs.RESULTS_PATH }}
         ROUTES: ${{ inputs.ROUTES }}
         BASE_URL: ${{ inputs.BASE_URL }}

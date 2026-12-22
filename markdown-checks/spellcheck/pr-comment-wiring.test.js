@@ -21,7 +21,10 @@ describe("action.yml PR comment wiring", () => {
     const checkStep = steps.find((step) => step.id === "spellcheck");
 
     expect(checkStep, "check step 'spellcheck' is missing").toBeDefined();
-    expect(commentStep.with.DATA).toContain("steps.spellcheck.outputs");
+    // A skipped check sends "[]", because pr-comment fails on empty DATA.
+    expect(commentStep.with.DATA).toBe(
+      "${{ steps.spellcheck.outcome == 'skipped' && '[]' || steps.spellcheck.outputs.SPELL_ERRORS }}",
+    );
     expect(commentStep.if).toContain("steps.spellcheck.outcome == 'success'");
   });
 

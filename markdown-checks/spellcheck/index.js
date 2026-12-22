@@ -1,4 +1,4 @@
-import { execSync } from "child_process";
+import { execSync, spawnSync } from "child_process";
 import { writeFileSync, unlinkSync, existsSync, readFileSync } from "fs";
 import { randomUUID } from "crypto";
 import { tmpdir } from "os";
@@ -6,6 +6,7 @@ import { basename, join } from "path";
 import { Octokit } from "@octokit/rest";
 import * as core from "@actions/core";
 import { CODE_EXTENSIONS, extractUiText } from "./ui-text.js";
+import { pathToFileURL } from "node:url";
 
 const DEFAULT_EXTENSIONS = ["ts", "tsx", "html", "md", "mdx", "json"];
 
@@ -127,8 +128,20 @@ export async function fetchFileFromApi(octokit, { owner, repo, path, ref }) {
 }
 
 /**
- * Resolves a file's content, preferring the on-disk checkout and only calling
- * the GitHub API when the file is not present locally.
+ * The branch the calling workflow checked out: the PR head branch on a PR
+ * event, else the pushed branch or tag. Empty outside Actions.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {string}
+ */
+export function checkedOutRef(env = process.env) {
+  return env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || "";
+}
+
+/**
+ * Resolves a file's content. Reads the on-disk checkout when BRANCH is the
+ * branch the workflow checked out, and calls the GitHub API otherwise. Going
+ * by "is the file on disk" alone checked the checkout's copy of any file both
+ * branches share, so a run for another BRANCH reported the wrong content.
  * @param {InstanceType<typeof Octokit>} octokit
  * @param {{ owner: string, repo: string, branch: string }} config
  * @param {string} filePath
@@ -136,13 +149,19 @@ export async function fetchFileFromApi(octokit, { owner, repo, path, ref }) {
  */
 export async function getFileContent(octokit, config, filePath) {
   const workspace = process.env.GITHUB_WORKSPACE ?? process.cwd();
-  const onDisk = readFileFromDisk(workspace, filePath);
+  const checkedOut = checkedOutRef();
+  const sameBranch = !checkedOut || checkedOut === config.branch;
+  const onDisk = sameBranch ? readFileFromDisk(workspace, filePath) : null;
 
   if (onDisk !== null) {
     return onDisk;
   }
 
-  core.info(`${filePath} not found in checkout, falling back to the GitHub API`);
+  core.info(
+    sameBranch
+      ? `${filePath} not found in checkout, reading it from the GitHub API`
+      : `BRANCH ${config.branch} is not the checked-out ${checkedOut}, reading ${filePath} from the GitHub API`
+  );
   return fetchFileFromApi(octokit, {
     owner: config.owner,
     repo: config.repo,
@@ -204,17 +223,42 @@ export function resolveCspellConfigPath(baseConfigPath, dictionaryPath) {
 }
 
 /**
- * Runs cspell against a single file's content and returns its raw report.
- * Isolated from spellCheckFile so tests can mock execSync without touching
- * the filesystem plumbing around it.
+ * Runs cspell against a single file and returns its report.
+ *
+ * cspell exits 1 for spelling issues, for a bad config, and for a file its
+ * "files" glob skipped, so the exit code alone cannot tell a finding from a
+ * broken run. The issues go to stdout and the summary line to stderr, so this
+ * checks the summary too: exactly one file checked and no errors. The old
+ * `--no-exit-code` call reported a config error or a skipped file as a clean
+ * run.
  * @param {string} tempFilePath
  * @param {string} cspellConfigPath
- * @returns {string} raw cspell output, empty string when clean
+ * @returns {string} cspell's issue lines, empty string when clean
+ * @throws {Error} when cspell fails or does not check the file
  */
 export function runCspell(tempFilePath, cspellConfigPath) {
-  return execSync(`cspell lint --no-exit-code --show-suggestions --config "${cspellConfigPath}" "${tempFilePath}"`, {
-    encoding: "utf-8",
-  });
+  const result = spawnSync(
+    "cspell",
+    ["lint", "--show-suggestions", "--config", cspellConfigPath, tempFilePath],
+    { encoding: "utf-8" }
+  );
+
+  if (result.error) {
+    throw new Error(`Could not run cspell: ${result.error.message}`);
+  }
+
+  const summary = /CSpell: Files checked: (\d+).*/.exec(result.stderr ?? "");
+  const checkedOne = summary?.[1] === "1" && !/\d+ errors?\b/.test(summary[0]);
+  const clean = result.status === 0 && checkedOne;
+  const issues = result.status === 1 && checkedOne && result.stdout.trim() !== "";
+
+  if (!clean && !issues) {
+    throw new Error(
+      `cspell did not check the file (exit ${result.status}): ${(result.stderr || result.stdout || "").trim()}`
+    );
+  }
+
+  return clean ? "" : result.stdout;
 }
 
 /**
@@ -233,8 +277,8 @@ export function runCspell(tempFilePath, cspellConfigPath) {
 export function spellCheckFile(label, fileContent, cspellConfigPath) {
   // Written under cwd (the action's own directory at runtime), not the OS temp
   // dir: .cspell.json restricts linting to a "files" glob ("**/*.md" etc.) that
-  // is matched relative to cwd, so a file written outside that tree is silently
-  // skipped — cspell reports "0 files checked" instead of an error.
+  // is matched relative to cwd, so cspell skips a file written outside that
+  // tree and reports "0 files checked", which runCspell treats as a failure.
   const tempFilePath = join(process.cwd(), `.spellcheck-tmp-${randomUUID()}.md`);
 
   try {
@@ -300,6 +344,33 @@ export function loadRenderedEntries(absolutePath) {
   });
 }
 
+/** How long to wait for network idle after the load event. */
+export const NETWORK_IDLE_TIMEOUT_MS = 10_000;
+
+/**
+ * Navigates and waits for the page to settle. goto's own "networkidle" wait
+ * threw on any page that polls, holds a socket open or streams analytics, and
+ * failed the whole check on a page that had rendered fine. So wait for load,
+ * then give network idle a bounded try and say so when it never comes. Same
+ * as axe-check's helper; the two actions ship separately.
+ * @param {import("playwright").Page} page
+ * @param {string} url
+ */
+export async function gotoSettled(page, url) {
+  await page.goto(url, { waitUntil: "load" });
+
+  try {
+    await page.waitForLoadState("networkidle", { timeout: NETWORK_IDLE_TIMEOUT_MS });
+  } catch (e) {
+    if (e?.name !== "TimeoutError") {
+      throw e;
+    }
+    core.warning(
+      `${url} still had network traffic ${NETWORK_IDLE_TIMEOUT_MS / 1000}s after load. Checked its text as it was then.`
+    );
+  }
+}
+
 /**
  * Drives its own browser to scrape rendered text per route. This is the path
  * for a repo with no e2e infrastructure of its own — everything else (a repo
@@ -320,21 +391,28 @@ export async function extractRenderedEntries(baseUrl, routes) {
   const browser = await chromium.launch();
 
   try {
-    const page = await browser.newPage();
     const entries = [];
 
     for (const route of routes) {
-      await page.goto(new URL(route, baseUrl).toString(), { waitUntil: "networkidle" });
+      // A fresh page per route, so no route inherits state an earlier one
+      // left behind (an open dialog, a client-side redirect, storage).
+      const page = await browser.newPage();
 
-      const scraped = await page.evaluate(() => ({
-        innerText: document.body.innerText,
-        description: document.querySelector('meta[name="description"]')?.content ?? "",
-        labels: Array.from(document.querySelectorAll("[alt], [aria-label], [title]")).flatMap((el) =>
-          [el.getAttribute("alt"), el.getAttribute("aria-label"), el.getAttribute("title")].filter(Boolean)
-        ),
-      }));
+      try {
+        await gotoSettled(page, new URL(route, baseUrl).toString());
 
-      entries.push({ route, text: buildRenderedText(scraped) });
+        const scraped = await page.evaluate(() => ({
+          innerText: document.body.innerText,
+          description: document.querySelector('meta[name="description"]')?.content ?? "",
+          labels: Array.from(document.querySelectorAll("[alt], [aria-label], [title]")).flatMap((el) =>
+            [el.getAttribute("alt"), el.getAttribute("aria-label"), el.getAttribute("title")].filter(Boolean)
+          ),
+        }));
+
+        entries.push({ route, text: buildRenderedText(scraped) });
+      } finally {
+        await page.close();
+      }
     }
 
     return entries;
@@ -477,9 +555,9 @@ export async function run() {
   }
 }
 
-// Only self-execute as the action entrypoint; importing this module for tests
-// must not fire a live API request or shell out to cspell.
-if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead made the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     await run();
   } catch (e) {

@@ -7,10 +7,9 @@
 // single-page context ("Please use browser.newContext()"). This file guards
 // against that regression coming back.
 //
-// Skipped in CI: ci.yml never installs a browser for this action's test job
-// (its own header says the suite should never hit anything real), so
-// Chromium is not available there. Run this locally with
-// `npx playwright install chromium` done once, via `yarn test`.
+// ci.yml installs Chromium for this action's test job, so this runs there
+// too. It serves its own fixture page on 127.0.0.1 and hits nothing outside
+// the runner. Locally, run `npx playwright install chromium` once.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer } from 'http';
 import { runAxeSelfDriven } from './index.js';
@@ -24,7 +23,7 @@ const FIXTURE_HTML = `<!doctype html>
   </body>
 </html>`;
 
-describe.skipIf(process.env.CI)('runAxeSelfDriven (real browser)', () => {
+describe('runAxeSelfDriven (real browser)', () => {
   let server;
   let baseUrl;
 

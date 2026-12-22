@@ -80,9 +80,10 @@ inputs:
       Post the result as a pull request comment when the workflow is
       triggered by pull_request or pull_request_target, update it in place on
       later runs, and remove it once the check is clean. Set to "false" to
-      turn it off. Commenting never fails the check: without
-      `pull-requests: write` (or on a fork PR, which gets a read-only token)
-      the action warns and continues.
+      turn it off. A refused comment write only warns: that covers a token
+      without `pull-requests: write` and a fork PR's read-only token. Any
+      other comment error, such as a formatter bug or a GitHub outage, fails
+      the job.
     required: false
     default: "true"
   PR_NUMBER:
@@ -108,9 +109,10 @@ runs:
       shell: bash
       if: ${{ inputs.DIFF != '' || inputs.EXTENSIONS != '' || inputs.SPELLCHECK_MODE == 'rendered' }}
       run: |
-        cd ${{ github.action_path }}
+        cd "$ACTION_PATH"
         yarn install --frozen-lockfile --production --non-interactive
       env:
+        ACTION_PATH: ${{ github.action_path }}
         # Skip the `playwright` package's own postinstall browser download —
         # only the self-driven rendered path (no RENDERED_CONTENT_PATH) needs
         # a browser at all, and that is installed explicitly below so every
@@ -123,8 +125,10 @@ runs:
       shell: bash
       if: ${{ inputs.SPELLCHECK_MODE == 'rendered' && inputs.RENDERED_CONTENT_PATH == '' }}
       run: |
-        cd ${{ github.action_path }}
+        cd "$ACTION_PATH"
         npx --yes playwright install --with-deps chromium
+      env:
+        ACTION_PATH: ${{ github.action_path }}
 
     - name: 🔠 Spell Check
       id: spellcheck
@@ -134,9 +138,10 @@ runs:
       # two-file DIFF becomes the invalid `a.md b.md != ''`.
       if: ${{ inputs.DIFF != '' || inputs.EXTENSIONS != '' || inputs.SPELLCHECK_MODE == 'rendered' }}
       run: |
-        cd ${{ github.action_path }}
+        cd "$ACTION_PATH"
         yarn spell
       env:
+        ACTION_PATH: ${{ github.action_path }}
         SPELLCHECK_MODE: ${{ inputs.SPELLCHECK_MODE }}
         DIFF: ${{ inputs.DIFF }}
         EXTENSIONS: ${{ inputs.EXTENSIONS }}
@@ -160,7 +165,10 @@ runs:
       uses: alcash55/ac-composite-actions/notifications/pr-comment@main
       with:
         KIND: spellcheck
-        DATA: ${{ steps.spellcheck.outputs.SPELL_ERRORS || '[]' }}
+        # '[]' only when the check was skipped because nothing changed. A run
+        # that set no output must reach pr-comment empty and fail there, not
+        # read as a clean result.
+        DATA: ${{ steps.spellcheck.outcome == 'skipped' && '[]' || steps.spellcheck.outputs.SPELL_ERRORS }}
         COMMENT_KEY: ${{ inputs.COMMENT_KEY }}
         COMMENT_ON_PR: ${{ inputs.COMMENT_ON_PR }}
         GH_TOKEN: ${{ inputs.GH_TOKEN }}

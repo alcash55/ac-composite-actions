@@ -110,6 +110,13 @@ jobs:
         env:
           AXE_VIOLATIONS: ${{ steps.axe_check.outputs.AXE_VIOLATIONS }}
         run: |
+          # An empty output used to give jq nothing to count, and the job
+          # failed with "Axe found  accessibility violation(s)".
+          if [ -z "$AXE_VIOLATIONS" ]; then
+            echo "::error::axe-check set no AXE_VIOLATIONS output, so there is nothing to gate on."
+            exit 1
+          fi
+
           total=$(echo "$AXE_VIOLATIONS" | jq '[.[].violations[]] | length')
 
           if [ "$total" -eq 0 ]; then

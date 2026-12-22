@@ -259,14 +259,45 @@ describe('describeError', () => {
   });
 });
 
-describe('run never fails the step', () => {
-  it('warns instead of failing when the config is incomplete', async () => {
+describe('run error policy', () => {
+  it('fails the step when the config is incomplete', async () => {
     const result = await run({ ORG: 'a/b' });
 
     expect(result).toBeUndefined();
+    expect(core.warning).not.toHaveBeenCalled();
+    expect(core.setFailed).toHaveBeenCalledTimes(1);
+    expect(core.setFailed.mock.calls[0][0]).toContain('Missing required input(s)');
+  });
+
+  it.each([403, 404])('only warns when the token cannot write (HTTP %i)', async (status) => {
+    const error = Object.assign(new Error('Resource not accessible by integration'), { status });
+    const octokit = { paginate: mock(async () => { throw error; }), rest: { issues: { listComments: mock() } } };
+
+    const result = await run(VALID_ENV, () => octokit);
+
+    expect(result).toBeUndefined();
     expect(core.setFailed).not.toHaveBeenCalled();
-    expect(core.warning).toHaveBeenCalledTimes(1);
-    expect(core.warning.mock.calls[0][0]).toContain('Missing required input(s)');
+    expect(core.warning.mock.calls[0][0]).toContain('pull-requests: write');
+  });
+
+  it('fails on a refused write when FAIL_ON_ERROR is true', async () => {
+    const error = Object.assign(new Error('Forbidden'), { status: 403 });
+    const octokit = { paginate: mock(async () => { throw error; }), rest: { issues: { listComments: mock() } } };
+
+    await run({ ...VALID_ENV, FAIL_ON_ERROR: 'true' }, () => octokit);
+
+    expect(core.warning).not.toHaveBeenCalled();
+    expect(core.setFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails on any other API error', async () => {
+    const error = Object.assign(new Error('Server Error'), { status: 502 });
+    const octokit = { paginate: mock(async () => { throw error; }), rest: { issues: { listComments: mock() } } };
+
+    await run(VALID_ENV, () => octokit);
+
+    expect(core.warning).not.toHaveBeenCalled();
+    expect(core.setFailed.mock.calls[0][0]).toContain('Server Error');
   });
 });
 
