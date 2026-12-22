@@ -1,6 +1,7 @@
 /**
-* fetches the most recent comment made by the GitHub bot in a pull request,
-* filters comments based on a the text 'Markdown Checks', 'Broken Links', or 'Spell Check', and deletes the first matching comment.
+* Deletes every unmanaged comment on a pull request whose body carries one of
+* the known headings ('Markdown Checks', 'Broken Links', 'Spell Check', or a
+* legacy heading), so send-comment can post a fresh one.
 */
 
 /**
@@ -13,11 +14,16 @@
 
 import { Octokit } from '@octokit/rest';
 import * as core from '@actions/core';
+import { pathToFileURL } from 'node:url';
+import { parsePrNumber, parseRepo, requireEnv } from '../config.js';
 
 const CURRENT_HEADINGS = [
   '# Markdown Checks',
   '# Broken Links',
   '# Spell Check',
+  '# Too many spelling errors to list in full, fix these files to see each issue',
+  // The overflow heading before its typo was fixed. Kept so comments posted
+  // under it still get deleted.
   '# Too many errors to show full message, fix errors to show fill issue list',
 ];
 
@@ -35,23 +41,9 @@ const LEGACY_HEADINGS = ['### **Style Errors**', '### **Bad Links**', '### **Fil
 * @returns {{ owner: string, repo: string, prNumber: number, token: string }}
 */
 export function readConfig(env = process.env) {
-  const missing = ['ORG', 'PR_NUMBER', 'GH_TOKEN'].filter((key) => !env[key]);
-
-  if (missing.length) {
-    throw new Error(`Missing required input(s): ${missing.join(', ')}`);
-  }
-
-  const [owner, repo] = env.ORG.split('/');
-
-  if (!owner || !repo) {
-    throw new Error(`ORG must be in "owner/repo" form, received "${env.ORG}"`);
-  }
-
-  const prNumber = Number.parseInt(env.PR_NUMBER, 10);
-
-  if (!Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new Error(`PR_NUMBER must be a positive integer, received "${env.PR_NUMBER}"`);
-  }
+  requireEnv(env, ['ORG', 'PR_NUMBER', 'GH_TOKEN']);
+  const { owner, repo } = parseRepo(env.ORG);
+  const prNumber = parsePrNumber(env.PR_NUMBER);
 
   return { owner, repo, prNumber, token: env.GH_TOKEN };
 }
@@ -65,10 +57,13 @@ export function readConfig(env = process.env) {
 * @return {Promise<PullRequestComment[]>}
 */
 export async function getAllComments(octokit, { owner, repo, prNumber }) {
-  const { data: comments } = await octokit.rest.issues.listComments({
+  // Paginated: a busy PR has more than the 30 comments one page returns, and
+  // a match past the first page used to survive and pile up.
+  const comments = await octokit.paginate(octokit.rest.issues.listComments, {
     owner,
     repo,
     issue_number: prNumber,
+    per_page: 100,
   });
 
   if (!comments.length) {
@@ -159,9 +154,9 @@ export async function run() {
   }
 }
 
-// Only self-execute as the action entrypoint; importing this module for tests
-// must not fire a live API request.
-if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead made the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     await run();
   } catch (e) {

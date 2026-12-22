@@ -16,6 +16,8 @@
 
 import { Octokit } from '@octokit/rest';
 import * as core from '@actions/core';
+import { pathToFileURL } from 'node:url';
+import { parsePrNumber, parseRepo, requireEnv } from '../config.js';
 
 const MARKER_PREFIX = '<!-- ac-composite-actions:';
 
@@ -69,23 +71,9 @@ export function markerName(kind, commentKey = '') {
  * @returns {{ owner: string, repo: string, prNumber: number, token: string, marker: string, message: string, headSha?: string }}
  */
 export function readConfig(env = process.env) {
-  const missing = ['ORG', 'PR_NUMBER', 'GH_TOKEN', 'MARKER'].filter((key) => !env[key]);
-
-  if (missing.length) {
-    throw new Error(`Missing required input(s): ${missing.join(', ')}`);
-  }
-
-  const [owner, repo] = env.ORG.split('/');
-
-  if (!owner || !repo) {
-    throw new Error(`ORG must be in "owner/repo" form, received "${env.ORG}"`);
-  }
-
-  const prNumber = Number.parseInt(env.PR_NUMBER, 10);
-
-  if (!Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new Error(`PR_NUMBER must be a positive integer, received "${env.PR_NUMBER}"`);
-  }
+  requireEnv(env, ['ORG', 'PR_NUMBER', 'GH_TOKEN', 'MARKER']);
+  const { owner, repo } = parseRepo(env.ORG);
+  const prNumber = parsePrNumber(env.PR_NUMBER);
 
   if (env.HEAD_SHA && !/^[a-f0-9]{40}$/i.test(env.HEAD_SHA)) {
     throw new Error('HEAD_SHA must be a full commit SHA');
@@ -190,23 +178,34 @@ export function describeError(error) {
   return error?.message ?? String(error);
 }
 
-export async function run(env = process.env) {
+/**
+ * A refused write: the token lacks `pull-requests: write`, or the PR is from a
+ * fork or Dependabot and the token is read-only. That is the caller's setup,
+ * not a broken check, so by default it only warns.
+ * @param {{ status?: number }} error
+ */
+const isPermissionError = (error) => error?.status === 403 || error?.status === 404;
+
+export async function run(env = process.env, createOctokit = (token) => new Octokit({ auth: token })) {
   try {
     const config = readConfig(env);
-    const octokit = new Octokit({ auth: config.token });
+    const octokit = createOctokit(config.token);
     return await upsertComment(octokit, config);
   } catch (e) {
-    if (env.FAIL_ON_ERROR === 'true') {
-      core.setFailed(`Could not post the PR comment: ${describeError(e)}`);
+    // Only a refused write is downgraded. A bad config or any other API error
+    // fails the step: warning on everything left stale comments on PRs with
+    // nothing in the run to show why.
+    if (isPermissionError(e) && env.FAIL_ON_ERROR !== 'true') {
+      core.warning(`Skipped the PR comment: ${describeError(e)}`);
       return undefined;
     }
-    core.warning(`Skipped the PR comment: ${describeError(e)}`);
+    core.setFailed(`Could not post the PR comment: ${describeError(e)}`);
     return undefined;
   }
 }
 
-// Only self-execute as the action entrypoint; importing this module for tests
-// must not fire a live API request.
-if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead made the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await run();
 }

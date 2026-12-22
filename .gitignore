@@ -2,3 +2,5 @@ node_modules
 .env
 .spellcheck-tmp-*.md
 .claude/
+# Page snapshots written by playwright-cli sessions
+.playwright-cli/

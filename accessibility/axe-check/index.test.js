@@ -25,6 +25,7 @@ vi.mock('@actions/core', () => ({
 const mockAnalyze = vi.fn();
 const mockPage = {
   goto: vi.fn(),
+  waitForLoadState: vi.fn(),
 };
 const mockContext = {
   newPage: vi.fn(() => mockPage),
@@ -49,7 +50,7 @@ import {
   readConfig,
   loadResultsEntries,
   runAxeSelfDriven,
-  summarizeViolations,
+  NETWORK_IDLE_TIMEOUT_MS,
   run,
 } from './index.js';
 
@@ -66,6 +67,7 @@ let tmpDir;
 beforeEach(() => {
   vi.clearAllMocks();
   mockPage.goto.mockResolvedValue(undefined);
+  mockPage.waitForLoadState.mockResolvedValue(undefined);
   mockAnalyze.mockResolvedValue({ violations: [] });
   tmpDir = mkdtempSync(join(tmpdir(), 'axe-check-test-'));
 });
@@ -176,8 +178,9 @@ describe('runAxeSelfDriven', () => {
 
     const entries = await runAxeSelfDriven('https://example.com', ['/', '/about'], ['wcag2a']);
 
-    expect(mockPage.goto).toHaveBeenNthCalledWith(1, 'https://example.com/', { waitUntil: 'networkidle' });
-    expect(mockPage.goto).toHaveBeenNthCalledWith(2, 'https://example.com/about', { waitUntil: 'networkidle' });
+    expect(mockPage.goto).toHaveBeenNthCalledWith(1, 'https://example.com/', { waitUntil: 'load' });
+    expect(mockPage.goto).toHaveBeenNthCalledWith(2, 'https://example.com/about', { waitUntil: 'load' });
+    expect(mockPage.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: NETWORK_IDLE_TIMEOUT_MS });
     expect(entries).toEqual([
       { route: '/', violations: [] },
       { route: '/about', violations: [VIOLATION] },
@@ -196,6 +199,27 @@ describe('runAxeSelfDriven', () => {
     expect(mockContext.close).toHaveBeenCalledTimes(2);
   });
 
+  // A page that polls never goes network-idle. It still gets scanned, with a
+  // warning, instead of failing the whole check.
+  it('scans a page that never goes network-idle and warns about it', async () => {
+    const timeout = Object.assign(new Error('Timeout 10000ms exceeded'), { name: 'TimeoutError' });
+    mockPage.waitForLoadState.mockRejectedValueOnce(timeout);
+    mockAnalyze.mockResolvedValueOnce({ violations: [VIOLATION] });
+
+    const entries = await runAxeSelfDriven('https://example.com', ['/live'], ['wcag2a']);
+
+    expect(entries).toEqual([{ route: '/live', violations: [VIOLATION] }]);
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('https://example.com/live still had network traffic'));
+  });
+
+  it('fails on a load-state error that is not a timeout', async () => {
+    mockPage.waitForLoadState.mockRejectedValueOnce(new Error('Target page has been closed'));
+
+    await expect(runAxeSelfDriven('https://example.com', ['/'], ['wcag2a'])).rejects.toThrow(
+      'Target page has been closed'
+    );
+  });
+
   it('closes the context and the browser even when a route throws', async () => {
     mockPage.goto.mockRejectedValueOnce(new Error('navigation timeout'));
 
@@ -204,29 +228,6 @@ describe('runAxeSelfDriven', () => {
     );
     expect(mockContext.close).toHaveBeenCalledOnce();
     expect(mockBrowser.close).toHaveBeenCalledOnce();
-  });
-});
-
-describe('summarizeViolations', () => {
-  it('returns null when every route is clean', () => {
-    expect(summarizeViolations([{ route: '/', violations: [] }])).toBeNull();
-  });
-
-  it('lists impact, rule id, node count and help url per violation', () => {
-    const summary = summarizeViolations([{ route: '/', violations: [VIOLATION] }]);
-    expect(summary).toContain('/:');
-    expect(summary).toContain('[critical] image-alt: 1 node(s)');
-    expect(summary).toContain('Images must have alternate text');
-    expect(summary).toContain('https://dequeuniversity.com/rules/axe/image-alt');
-  });
-
-  it('only lists routes that actually have violations', () => {
-    const summary = summarizeViolations([
-      { route: '/clean', violations: [] },
-      { route: '/broken', violations: [VIOLATION] },
-    ]);
-    expect(summary).not.toContain('/clean');
-    expect(summary).toContain('/broken');
   });
 });
 
@@ -250,6 +251,17 @@ describe('run', () => {
     expect(entries).toEqual([{ route: '/', violations: [] }]);
     expect(mockBrowser.close).not.toHaveBeenCalled();
     expect(core.setOutput).toHaveBeenCalledWith('AXE_VIOLATIONS', JSON.stringify(entries));
+
+    delete process.env.RESULTS_PATH;
+  });
+
+  it('fails when RESULTS_PATH lists no routes', async () => {
+    writeFileSync(join(tmpDir, 'empty.json'), '[]');
+    process.env.GITHUB_WORKSPACE = tmpDir;
+    process.env.RESULTS_PATH = 'empty.json';
+
+    await expect(run()).rejects.toThrow('empty.json lists no routes, so nothing was checked.');
+    expect(core.setOutput).not.toHaveBeenCalled();
 
     delete process.env.RESULTS_PATH;
   });

@@ -41,9 +41,10 @@ inputs:
       Post the result as a pull request comment when the workflow is
       triggered by pull_request or pull_request_target, update it in place on
       later runs, and remove it once the check is clean. Set to "false" to
-      turn it off. Commenting never fails the check: without
-      `pull-requests: write` (or on a fork PR, which gets a read-only token)
-      the action warns and continues.
+      turn it off. A refused comment write only warns: that covers a token
+      without `pull-requests: write` and a fork PR's read-only token. Any
+      other comment error, such as a formatter bug or a GitHub outage, fails
+      the job.
     required: false
     default: "true"
 
@@ -67,18 +68,14 @@ runs:
     - name: ATS Check
       id: ats_check
       shell: bash
-      # Runs the committed dist/index.js bundle (yarn build / esbuild) — no
-      # install step. ci.yml's build-check job rebuilds dist/ from source on
-      # every PR and fails if the committed bundle has drifted.
+      # Runs the committed dist/index.js bundle (yarn build / esbuild), so
+      # there is no install step. ci.yml's build-check job rebuilds dist/ from
+      # source on every PR and fails if the committed bundle has drifted. The
+      # script itself fails when the API key is empty.
       run: |
-        if [ -z "$RESUME_PARSER_API_KEY" ]; then
-          echo "ERROR: RESUME_PARSER_API_KEY env var is empty."
-          echo "Input length: ${#RESUME_PARSER_API_KEY}"
-          echo "Raw input value repr: '$(echo -n "$RESUME_PARSER_API_KEY" | xxd | head -1)'"
-          exit 1
-        fi
-        node "${{ github.action_path }}/dist/index.js"
+        node "$ACTION_PATH/dist/index.js"
       env:
+        ACTION_PATH: ${{ github.action_path }}
         RESUME: ${{ github.workspace }}/${{ inputs.RESUME }}
         RESUME_PARSER_API_KEY: ${{ inputs.APILAYER_API_KEY }}
         ATS_THRESHOLD: ${{ inputs.ATS_THRESHOLD }}

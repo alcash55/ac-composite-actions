@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
 import { Octokit } from '@octokit/rest';
+import { pathToFileURL } from 'node:url';
 
 /**
  * Default set of extensions treated as "working" files when FILE_EXTENSIONS is
@@ -173,9 +174,9 @@ export async function run() {
   setOutputs({ allFiles, workingFiles, errorFiles });
 }
 
-// Only self-execute as the action entrypoint; importing this module for tests
-// must not fire a live API request.
-if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead made the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     await run();
   } catch (e) {

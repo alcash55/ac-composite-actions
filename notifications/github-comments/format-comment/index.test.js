@@ -345,8 +345,19 @@ describe('formatComment', () => {
     expect(() => formatComment('nope', '[]')).toThrow('KIND must be one of spellcheck, axe, ats, failure, secrets, received "nope"');
   });
 
-  it('treats empty data as a clean run', () => {
-    expect(formatComment('spellcheck', '')).toBe('');
+  // Empty DATA from a checker means its step set no output. Clearing the
+  // comment then would read as a clean check.
+  it.each(['spellcheck', 'axe', 'ats', 'secrets'])('throws on empty %s data instead of clearing the comment', (kind) => {
+    expect(() => formatComment(kind, '')).toThrow(`DATA for ${kind} is empty`);
+  });
+
+  it.each([
+    ['spellcheck', '{"file":"a.md"}'],
+    ['spellcheck', '[{"output":"no file"}]'],
+    ['axe', '{"violations":[]}'],
+    ['axe', '[{"route":"/"}]'],
+  ])('throws on wrong-shape %s data %s', (kind, raw) => {
+    expect(() => formatComment(kind, raw)).toThrow(/must be an array/);
   });
 
   it('names the kind and the input when the JSON is bad', () => {

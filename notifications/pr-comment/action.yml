@@ -3,8 +3,9 @@ description: >
   Posts a checker action's result (spellcheck, axe, ATS) as one pull request
   comment that later runs update in place, and removes it when the check is
   clean. Used by the checker actions themselves; a caller rarely needs it.
-  By default it never fails the job: a missing permission or a fork PR becomes
-  a warning. Set FAIL_ON_ERROR to make a failed write fail the job.
+  A token that cannot write (a missing permission, a fork or Dependabot PR)
+  only warns by default. Any other problem, such as bad DATA or an API error,
+  fails the job. Set FAIL_ON_ERROR to make a refused write fail it too.
 
 inputs:
   KIND:
@@ -16,8 +17,8 @@ inputs:
       AXE_VIOLATIONS. ats: the whole ats-check outputs object
       (toJSON(steps.<id>.outputs)). secrets: redacted FINDINGS array.
       failure: { workflow, subject, run_url }.
-      An empty string or a clean result removes
-      the old comment.
+      A clean result removes the old comment. Empty DATA fails the job, except
+      for KIND failure, where it clears the failure notice.
     required: true
   COMMENT_ON_PR:
     description: Set to 'false' to turn commenting off.
@@ -47,7 +48,7 @@ inputs:
     required: false
     default: ""
   FAIL_ON_ERROR:
-    description: Set to 'true' to fail the job when the comment cannot be formatted or written. A reporter job whose only work is the comment wants this.
+    description: Set to 'true' to fail the job when the token cannot write the comment, instead of warning. A reporter job whose only work is the comment wants this.
     required: false
     default: "false"
 
@@ -71,12 +72,12 @@ runs:
       id: format
       shell: bash
       if: ${{ !cancelled() && inputs.COMMENT_ON_PR == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || inputs.PR_NUMBER != '') }}
-      # A formatting error must not fail the check it is reporting on, unless the
-      # caller is a reporter whose only job is the comment.
-      continue-on-error: ${{ inputs.FAIL_ON_ERROR != 'true' }}
+      # No continue-on-error: a formatter error is a bug or bad DATA, and
+      # hiding it left a stale comment that still looked current.
       run: |
-        node "${{ github.action_path }}/../dist/format-comment/index.js"
+        node "$ACTION_PATH/../dist/format-comment/index.js"
       env:
+        ACTION_PATH: ${{ github.action_path }}
         KIND: ${{ inputs.KIND }}
         DATA: ${{ inputs.DATA }}
         # For file:line links in the spellcheck comment: the PR head commit,
@@ -88,10 +89,12 @@ runs:
       id: upsert
       shell: bash
       if: ${{ !cancelled() && steps.format.outcome == 'success' }}
-      continue-on-error: ${{ inputs.FAIL_ON_ERROR != 'true' }}
+      # The script decides: a refused write warns unless FAIL_ON_ERROR is
+      # true, and anything else fails the step.
       run: |
-        node "${{ github.action_path }}/../dist/upsert-comment/index.js"
+        node "$ACTION_PATH/../dist/upsert-comment/index.js"
       env:
+        ACTION_PATH: ${{ github.action_path }}
         FAIL_ON_ERROR: ${{ inputs.FAIL_ON_ERROR }}
         GH_TOKEN: ${{ inputs.GH_TOKEN || github.token }}
         ORG: ${{ inputs.GITHUB_ORG || github.repository }}
