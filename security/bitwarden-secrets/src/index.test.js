@@ -86,6 +86,8 @@ test('checksum verification fails closed', () => {
 test('release config is validated before anything is downloaded', () => {
   assert.throws(() => resolveRelease({ BWS_VERSION: '../main' }), /stable version/);
   assert.throws(() => resolveRelease({ BWS_VERSION: '1.0.0' }), /requires BWS_SHA256/);
+  assert.throws(() => resolveRelease({ BWS_VERSION: '1.0.0', BWS_SHA256: 'abc' }), /64-character hex/);
+  assert.throws(() => resolveRelease({ BWS_SHA256: 'not-a-digest' }), /64-character hex/);
 });
 
 test('reserved runner variable names are rejected in both modes', () => {

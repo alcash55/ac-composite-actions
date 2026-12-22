@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { parse } from 'yaml';
+import { fileURLToPath } from 'url';
+import {
+  actionSourceFiles,
+  declaredOutputNames,
+  outputContractProblems,
+  scanSetOutputCalls,
+} from '../test-support/output-contract.js';
 
 vi.mock('@actions/core', () => ({
   setOutput: vi.fn(),
@@ -9,7 +16,7 @@ vi.mock('@actions/core', () => ({
 }));
 
 import * as core from '@actions/core';
-import { formatSpell, run, MAX_COMMENT_LENGTH } from './index.js';
+import { formatSpell, run, MAX_COMMENT_LENGTH, OVERFLOW_HEADING } from './index.js';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -18,28 +25,14 @@ beforeEach(() => {
 // Required: the output-name contract that the CSPELL_ERRORS/SPELL_ERRORS
 // mismatch in the sibling spellcheck action would have caught.
 describe('action.yml <-> index.js output contract', () => {
-  it('sets every output name that action.yml references via steps.*.outputs.*', () => {
+  it('declares every output the code sets, and sets every output action.yml declares', () => {
     const doc = parse(readFileSync(new URL('./action.yml', import.meta.url), 'utf-8'));
-    const declaredNames = Object.values(doc.outputs ?? {}).map((output) => {
-      const match = String(output.value).match(/steps\.[\w-]+\.outputs\.([A-Za-z0-9_]+)/);
 
-      if (!match) {
-        throw new Error(`Could not parse an output reference from: ${output.value}`);
-      }
+    expect(declaredOutputNames(doc)).not.toHaveLength(0);
 
-      return match[1];
-    });
+    const scan = scanSetOutputCalls(actionSourceFiles(fileURLToPath(new URL('.', import.meta.url))));
 
-    expect(declaredNames).not.toHaveLength(0);
-
-    const source = readFileSync(new URL('./index.js', import.meta.url), 'utf-8');
-    const setNames = new Set(
-      [...source.matchAll(/core\.setOutput\(\s*["']([A-Za-z0-9_]+)["']/g)].map((m) => m[1])
-    );
-
-    for (const name of declaredNames) {
-      expect(setNames, `index.js never calls core.setOutput("${name}", ...)`).toContain(name);
-    }
+    expect(outputContractProblems({ action: 'format-message', doc, scan })).toEqual([]);
   });
 });
 
@@ -53,9 +46,13 @@ describe('formatSpell', () => {
     expect(formatSpell('[]')).toBe('');
   });
 
-  it('returns an empty string and logs rather than throwing on invalid JSON', () => {
-    expect(formatSpell('not json')).toBe('');
-    expect(core.error).toHaveBeenCalled();
+  // Returning '' here posted nothing and passed, which read as a clean check.
+  it('throws on invalid JSON instead of reporting a clean check', () => {
+    expect(() => formatSpell('not json')).toThrow(/SPELL_MESSAGE is not valid JSON/);
+  });
+
+  it('throws when SPELL_MESSAGE is JSON but not an array', () => {
+    expect(() => formatSpell('{"file":"a.md"}')).toThrow(/must be a JSON array/);
   });
 
   it('renders a "# Spell Check" heading with one section per file', () => {
@@ -83,9 +80,12 @@ describe('formatSpell', () => {
 
     const message = formatSpell(JSON.stringify(hugeErrors));
 
-    expect(message.startsWith('# Too many errors to show full message, fix errors to show fill issue list')).toBe(
-      true
+    expect(message.startsWith(`${OVERFLOW_HEADING}\n`)).toBe(true);
+    const deleteComment = readFileSync(
+      new URL('../notifications/github-comments/delete-comment/index.js', import.meta.url),
+      'utf-8',
     );
+    expect(deleteComment, 'delete-comment does not filter on OVERFLOW_HEADING').toContain(`'${OVERFLOW_HEADING}'`);
     expect(message.length).toBeLessThan(MAX_COMMENT_LENGTH);
     // Every file is still named, even though its cspell output was dropped.
     expect(message).toContain('docs/file-0.md');

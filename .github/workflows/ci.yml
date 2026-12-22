@@ -3,6 +3,7 @@ name: CI
 # Runs every action directory's own test suite on every PR. Nothing here should ever
 # call GitHub Actions locally or hit service APIs. The Betterleaks integration
 # fixtures use a checksum-verified release download, with credential validation off.
+# The axe-check job installs Chromium and scans a page it serves on localhost.
 on:
   pull_request:
 
@@ -62,8 +63,6 @@ jobs:
       - name: Install verified Betterleaks for integration fixtures
         if: matrix.dir == 'security/betterleaks'
         working-directory: security/betterleaks
-        env:
-          NODE_ENV: test
         run: |
           node --input-type=module <<'JS'
           import { install } from './src/index.js';
@@ -72,6 +71,13 @@ jobs:
           const binary = install(mkdtempSync(join(process.env.RUNNER_TEMP, 'betterleaks-test-')));
           appendFileSync(process.env.GITHUB_ENV, `BETTERLEAKS_TEST_BINARY=${binary}\n`);
           JS
+
+      # The axe-check integration test drives a real Chromium against a
+      # fixture page it serves on localhost.
+      - name: Install Chromium for axe-check
+        if: matrix.dir == 'accessibility/axe-check'
+        working-directory: accessibility/axe-check
+        run: npx playwright install --with-deps chromium
 
       - name: Run tests
         working-directory: ${{ matrix.dir }}
@@ -90,7 +96,7 @@ jobs:
         # `yarn build` / `bun run build` can't ship stale code.
         #
         # markdown-checks/spellcheck is deliberately not here: it shells out
-        # to the cspell CLI at runtime (execSync), which a bundler can't
+        # to the cspell CLI at runtime (spawnSync), which a bundler can't
         # inline — cspell and its dictionaries stay a real install regardless
         # of what happens to this action's own thin JS glue, so there is
         # nothing for a committed dist/ to buy it. See README.md's "Bundled
@@ -127,10 +133,15 @@ jobs:
         working-directory: ${{ matrix.dir }}
         run: ${{ matrix.pm == 'yarn' && 'yarn build' || 'bun run build' }}
 
+      # git status, not git diff: a new chunk file the build emits is
+      # untracked, and git diff never reports untracked files.
       - name: Fail if the committed dist/ has drifted
+        env:
+          DIR: ${{ matrix.dir }}
         run: |
-          if ! git diff --quiet -- "${{ matrix.dir }}/dist"; then
-            echo "::error::${{ matrix.dir }}/dist doesn't match a fresh build. Run the build script inside ${{ matrix.dir }} and commit the result."
-            git diff --stat -- "${{ matrix.dir }}/dist"
+          drift=$(git status --porcelain --untracked-files=all -- "$DIR/dist")
+          if [ -n "$drift" ]; then
+            echo "::error::$DIR/dist doesn't match a fresh build. Run the build script inside $DIR and commit the result."
+            echo "$drift"
             exit 1
           fi

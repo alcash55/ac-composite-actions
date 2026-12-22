@@ -1,4 +1,5 @@
 import * as core from '@actions/core';
+import { pathToFileURL } from 'node:url';
 
 /**
  * GitHub caps an issue/PR comment body at 65536 characters; requests over
@@ -7,6 +8,9 @@ import * as core from '@actions/core';
  */
 export const MAX_COMMENT_LENGTH = 60000;
 
+/** Heading used when the full list would not fit in one comment. */
+export const OVERFLOW_HEADING = '# Too many spelling errors to list in full, fix these files to see each issue';
+
 /**
  * Formats the spellcheck action's SPELL_ERRORS output (a JSON array of
  * `{ file, output }`, see markdown-checks/spellcheck) into a GitHub PR
@@ -14,8 +18,8 @@ export const MAX_COMMENT_LENGTH = 60000;
  *
  * The heading must be one of the exact prefixes
  * `notifications/github-comments/delete-comment/index.js` filters on
- * (`# Markdown Checks`, `# Broken Links`, `# Spell Check`, or the overflow
- * string below) — otherwise a later run's delete step can never find this
+ * (`# Markdown Checks`, `# Broken Links`, `# Spell Check`, or
+ * OVERFLOW_HEADING). Otherwise a later run's delete step can never find this
  * comment to remove it before posting a fresh one.
  *
  * @param {string} rawMessage - SPELL_MESSAGE env var, a JSON array or empty string
@@ -28,14 +32,19 @@ export function formatSpell(rawMessage) {
 
   let spellErrors;
 
+  // Bad input fails the step. Returning '' here used to post nothing and pass,
+  // which read as "no spelling errors".
   try {
     spellErrors = JSON.parse(rawMessage);
   } catch (e) {
-    core.error(`SPELL_MESSAGE was not valid JSON: ${e}`);
-    return '';
+    throw new Error(`SPELL_MESSAGE is not valid JSON: ${e.message}`);
   }
 
-  if (!Array.isArray(spellErrors) || spellErrors.length === 0) {
+  if (!Array.isArray(spellErrors)) {
+    throw new Error('SPELL_MESSAGE must be a JSON array of { file, output }');
+  }
+
+  if (spellErrors.length === 0) {
     return '';
   }
 
@@ -56,12 +65,12 @@ export function formatSpell(rawMessage) {
     return body;
   }
 
-  // Overflow: the exact heading `delete-comment` filters on for this case —
-  // a full per-file dump would risk exceeding GitHub's comment size limit.
+  // Overflow: a full per-file dump would risk exceeding GitHub's comment size
+  // limit. delete-comment filters on this exact heading.
   const fileList = spellErrors.map((e) => `- \`${e.file}\``).join('\n');
 
   return [
-    '# Too many errors to show full message, fix errors to show fill issue list',
+    OVERFLOW_HEADING,
     '',
     `${spellErrors.length} file(s) have spelling issues:`,
     '',
@@ -76,9 +85,9 @@ export function run() {
   return formattedMessage;
 }
 
-// Only self-execute as the action entrypoint; importing this module for tests
-// must not fire this against a live environment.
-if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead made the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     run();
   } catch (e) {

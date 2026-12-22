@@ -21,11 +21,11 @@
   "dependencies": {
     "@actions/core": "^3.0.1",
     "@octokit/rest": "^22.0.1",
-    "cspell": "^10.3.0",
-    "playwright": "^1.63.0"
+    "cspell": "^10.7.0",
+    "playwright": "^1.66.1"
   },
   "devDependencies": {
-    "@types/node": "^26.5.1",
+    "@types/node": "^26.6.12",
     "vitest": "^2.1.9",
     "yaml": "^2.5.0"
   }

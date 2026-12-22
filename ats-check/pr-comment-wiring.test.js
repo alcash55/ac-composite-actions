@@ -21,7 +21,7 @@ describe("action.yml PR comment wiring", () => {
     const checkStep = steps.find((step) => step.id === "ats_check");
 
     expect(checkStep, "check step 'ats_check' is missing").toBeDefined();
-    expect(commentStep.with.DATA).toContain("steps.ats_check.outputs");
+    expect(commentStep.with.DATA).toBe("${{ toJSON(steps.ats_check.outputs) }}");
     expect(commentStep.if).toContain("steps.ats_check.outcome == 'success'");
   });
 

@@ -1,8 +1,15 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { parse } from 'yaml';
+import { fileURLToPath } from 'url';
+import {
+  actionSourceFiles,
+  declaredOutputNames,
+  outputContractProblems,
+  scanSetOutputCalls,
+} from '../../test-support/output-contract.js';
 
 vi.mock('@actions/core', () => ({
   setOutput: vi.fn(),
@@ -14,6 +21,7 @@ vi.mock('@actions/core', () => ({
 
 vi.mock('child_process', () => ({
   execSync: vi.fn(),
+  spawnSync: vi.fn(),
 }));
 
 // Only exercised by extractRenderedEntries — every other test in this file
@@ -21,7 +29,9 @@ vi.mock('child_process', () => ({
 // useful by default.
 const mockPage = {
   goto: vi.fn(),
+  waitForLoadState: vi.fn(),
   evaluate: vi.fn(),
+  close: vi.fn(),
 };
 const mockBrowser = {
   newPage: vi.fn(() => mockPage),
@@ -31,7 +41,7 @@ vi.mock('playwright', () => ({
   chromium: { launch: vi.fn(() => mockBrowser) },
 }));
 
-import { execSync } from 'child_process';
+import { execSync, spawnSync } from 'child_process';
 import * as core from '@actions/core';
 import {
   readConfig,
@@ -46,7 +56,26 @@ import {
   extractRenderedEntries,
   setOutputs,
   run,
+  NETWORK_IDLE_TIMEOUT_MS,
 } from './index.js';
+
+// Fakes a cspell run the way the real CLI reports one: issue lines on stdout,
+// the summary line on stderr, exit 1 when there are issues. `report` gets the
+// temp file path and its content and returns the issue lines.
+function cspellReports(report = () => '') {
+  return (command, args) => {
+    const tempPath = args.at(-1);
+    const stdout = report(tempPath, readFileSync(tempPath, 'utf-8'));
+    const found = stdout ? 1 : 0;
+    return {
+      status: found,
+      stdout,
+      stderr: `CSpell: Files checked: 1, Issues found: ${found} in ${found} files.\n`,
+    };
+  };
+}
+const wrodReport = (line) => (tempPath, content) =>
+  content.includes('wrod') ? `${tempPath}:${line} - Unknown word (wrod)\n` : '';
 
 const VALID_ENV = {
   DIFF: 'docs/a.md docs/b.md',
@@ -62,6 +91,7 @@ beforeEach(() => {
   // even when scraping throws" case below) — reset the playwright mock page
   // to a benign default each time so that override cannot leak forward.
   mockPage.goto.mockResolvedValue(undefined);
+  mockPage.waitForLoadState.mockResolvedValue(undefined);
   mockPage.evaluate.mockResolvedValue({ innerText: '', description: '', labels: [] });
 });
 
@@ -69,28 +99,14 @@ beforeEach(() => {
 // mismatch would have caught. action.yml's `value:` references the name the
 // script must set; if the two drift, the output is silently always empty. ---
 describe('action.yml <-> index.js output contract', () => {
-  it('sets every output name that action.yml references via steps.*.outputs.*', () => {
+  it('declares every output the code sets, and sets every output action.yml declares', () => {
     const doc = parse(readFileSync(new URL('./action.yml', import.meta.url), 'utf-8'));
-    const declaredNames = Object.values(doc.outputs ?? {}).map((output) => {
-      const match = String(output.value).match(/steps\.[\w-]+\.outputs\.([A-Za-z0-9_]+)/);
 
-      if (!match) {
-        throw new Error(`Could not parse an output reference from: ${output.value}`);
-      }
+    expect(declaredOutputNames(doc)).not.toHaveLength(0);
 
-      return match[1];
-    });
+    const scan = scanSetOutputCalls(actionSourceFiles(fileURLToPath(new URL('.', import.meta.url))));
 
-    expect(declaredNames).not.toHaveLength(0);
-
-    const source = readFileSync(new URL('./index.js', import.meta.url), 'utf-8');
-    const setNames = new Set(
-      [...source.matchAll(/core\.setOutput\(\s*["']([A-Za-z0-9_]+)["']/g)].map((m) => m[1])
-    );
-
-    for (const name of declaredNames) {
-      expect(setNames, `index.js never calls core.setOutput("${name}", ...)`).toContain(name);
-    }
+    expect(outputContractProblems({ action: 'markdown-checks/spellcheck', doc, scan })).toEqual([]);
   });
 });
 
@@ -235,13 +251,16 @@ describe('getFileContent', () => {
 
   beforeEach(() => {
     workspace = mkdtempSync(join(tmpdir(), 'spellcheck-workspace-'));
-    originalWorkspaceEnv = process.env.GITHUB_WORKSPACE;
+    originalWorkspaceEnv = { ...process.env };
     process.env.GITHUB_WORKSPACE = workspace;
+    // CI sets these to the PR's own branch, so pin them per test.
+    process.env.GITHUB_HEAD_REF = 'main';
+    delete process.env.GITHUB_REF_NAME;
   });
 
   afterEach(() => {
     rmSync(workspace, { recursive: true, force: true });
-    process.env.GITHUB_WORKSPACE = originalWorkspaceEnv;
+    process.env = originalWorkspaceEnv;
   });
 
   it('prefers the on-disk checkout and never calls the API when the file exists', async () => {
@@ -252,6 +271,22 @@ describe('getFileContent', () => {
 
     expect(content).toBe('from disk');
     expect(octokit.repos.getContent).not.toHaveBeenCalled();
+  });
+
+  it('reads from the GitHub API when BRANCH is not the checked-out branch, even if the file is on disk', async () => {
+    writeFileSync(join(workspace, 'a.md'), 'checkout copy');
+    const octokit = {
+      repos: {
+        getContent: vi.fn().mockResolvedValue({
+          data: { content: Buffer.from('feature copy').toString('base64') },
+        }),
+      },
+    };
+
+    const content = await getFileContent(octokit, { owner: 'o', repo: 'r', branch: 'feature' }, 'a.md');
+
+    expect(content).toBe('feature copy');
+    expect(octokit.repos.getContent).toHaveBeenCalledWith({ owner: 'o', repo: 'r', path: 'a.md', ref: 'feature' });
   });
 
   it('falls back to the GitHub API when the file is not in the checkout', async () => {
@@ -319,36 +354,67 @@ describe('resolveCspellConfigPath', () => {
 });
 
 describe('runCspell', () => {
-  it('passes --config and quotes both paths', () => {
-    execSync.mockReturnValue('');
+  const summary = (checked, found, extra = '') =>
+    `CSpell: Files checked: ${checked}, Issues found: ${found} in ${found} files${extra}.\n`;
+
+  it('passes the paths as arguments, with no shell to quote them for', () => {
+    spawnSync.mockReturnValue({ status: 0, stdout: '', stderr: summary(1, 0) });
 
     runCspell('/tmp/x file.md', '/cfg/.cspell.json');
 
-    expect(execSync).toHaveBeenCalledWith(
-      'cspell lint --no-exit-code --show-suggestions --config "/cfg/.cspell.json" "/tmp/x file.md"',
+    expect(spawnSync).toHaveBeenCalledWith(
+      'cspell',
+      ['lint', '--show-suggestions', '--config', '/cfg/.cspell.json', '/tmp/x file.md'],
       { encoding: 'utf-8' }
     );
+  });
+
+  it('returns an empty string for a clean file', () => {
+    spawnSync.mockReturnValue({ status: 0, stdout: '', stderr: summary(1, 0) });
+
+    expect(runCspell('/tmp/a.md', '.cspell.json')).toBe('');
+  });
+
+  it('returns the issue lines when cspell exits 1 with findings', () => {
+    const issues = 'a.md:1:3 - Unknown word (wrod)\n';
+    spawnSync.mockReturnValue({ status: 1, stdout: issues, stderr: summary(1, 1) });
+
+    expect(runCspell('/tmp/a.md', '.cspell.json')).toBe(issues);
+  });
+
+  // --no-exit-code used to turn each of these into a clean result.
+  it.each([
+    ['a config error', { status: 1, stdout: '', stderr: `Configuration Error: Failed to read config file\n${summary(0, 0, ' with 1 error')}` }],
+    ['a file the "files" glob skipped', { status: 1, stdout: '', stderr: `${summary(0, 0)}No files found to check.\n` }],
+    ['a crash', { status: 2, stdout: '', stderr: 'TypeError: boom\n' }],
+  ])('throws on %s instead of reporting a clean run', (_, result) => {
+    spawnSync.mockReturnValue(result);
+
+    expect(() => runCspell('/tmp/a.md', '.cspell.json')).toThrow(/cspell did not check the file/);
+  });
+
+  it('throws when the cspell binary cannot start', () => {
+    spawnSync.mockReturnValue({ error: new Error('spawn cspell ENOENT') });
+
+    expect(() => runCspell('/tmp/a.md', '.cspell.json')).toThrow('Could not run cspell: spawn cspell ENOENT');
   });
 });
 
 describe('spellCheckFile', () => {
   it('returns null and leaves no temp file behind when cspell reports nothing', () => {
-    execSync.mockReturnValue('');
+    spawnSync.mockImplementation(cspellReports());
 
     const result = spellCheckFile('docs/a.md', 'hello world', '.cspell.json');
 
     expect(result).toBeNull();
-    // The temp path passed to execSync should not exist afterward.
-    const tempPath = execSync.mock.calls[0][0].match(/"([^"]+\.spellcheck-tmp[^"]*\.md)"$/)?.[1];
-    expect(tempPath).toBeTruthy();
+    // The temp path passed to cspell should not exist afterward.
+    const tempPath = spawnSync.mock.calls[0][1].at(-1);
+    expect(tempPath).toMatch(/\.spellcheck-tmp-.*\.md$/);
     expect(existsSync(tempPath)).toBe(false);
   });
 
   it('reports the original file path, not the temp file cspell actually saw', () => {
-    execSync.mockImplementation((command) => {
-      const tempPath = command.match(/"([^"]+)"$/)[1];
-      return `${tempPath}:1:1 - Unknown word (wrod)\n`;
-    });
+    spawnSync.mockImplementation(cspellReports((tempPath) => `${tempPath}:1:1 - Unknown word (wrod)\n`));
 
     const result = spellCheckFile('docs/real-name.md', 'a wrod', '.cspell.json');
 
@@ -360,10 +426,9 @@ describe('spellCheckFile', () => {
   // Real cspell prints the temp file relative to cwd, so its bare name (not the
   // absolute path) is what shows up in the output.
   it('also replaces the temp file name when cspell prints it without the directory', () => {
-    execSync.mockImplementation((command) => {
-      const tempName = command.match(/"[^"]*?(\.spellcheck-tmp-[^"/]+\.md)"$/)[1];
-      return `${tempName}:3:3 - Unknown word (recieve) Suggestions: [receive*, relieve]\n`;
-    });
+    spawnSync.mockImplementation(
+      cspellReports((tempPath) => `${basename(tempPath)}:3:3 - Unknown word (recieve) Suggestions: [receive*, relieve]\n`)
+    );
 
     const result = spellCheckFile('README.md', 'I recieve', '.cspell.json');
 
@@ -376,8 +441,8 @@ describe('spellCheckFile', () => {
   it('removes the temp file even when cspell throws', () => {
     let capturedPath;
 
-    execSync.mockImplementation((command) => {
-      capturedPath = command.match(/"([^"]+)"$/)[1];
+    spawnSync.mockImplementation((command, args) => {
+      capturedPath = args.at(-1);
       throw new Error('cspell crashed');
     });
 
@@ -386,10 +451,7 @@ describe('spellCheckFile', () => {
   });
 
   it('works with a route label (rendered mode reuses this same helper)', () => {
-    execSync.mockImplementation((command) => {
-      const tempPath = command.match(/"([^"]+)"$/)[1];
-      return `${tempPath}:1:1 - Unknown word (wrod)\n`;
-    });
+    spawnSync.mockImplementation(cspellReports((tempPath) => `${tempPath}:1:1 - Unknown word (wrod)\n`));
 
     const result = spellCheckFile('/about', 'a wrod', '.cspell.json');
 
@@ -470,13 +532,28 @@ describe('extractRenderedEntries', () => {
 
     const entries = await extractRenderedEntries('http://localhost:4173', ['/', '/about']);
 
-    expect(mockPage.goto).toHaveBeenCalledWith('http://localhost:4173/', { waitUntil: 'networkidle' });
-    expect(mockPage.goto).toHaveBeenCalledWith('http://localhost:4173/about', { waitUntil: 'networkidle' });
+    expect(mockPage.goto).toHaveBeenCalledWith('http://localhost:4173/', { waitUntil: 'load' });
+    expect(mockPage.goto).toHaveBeenCalledWith('http://localhost:4173/about', { waitUntil: 'load' });
+    expect(mockPage.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: NETWORK_IDLE_TIMEOUT_MS });
+    // A fresh page per route, each closed after use.
+    expect(mockBrowser.newPage).toHaveBeenCalledTimes(2);
+    expect(mockPage.close).toHaveBeenCalledTimes(2);
     expect(entries).toEqual([
       { route: '/', text: 'Home page\nA portfolio\nLogo' },
       { route: '/about', text: 'Home page\nA portfolio\nLogo' },
     ]);
     expect(mockBrowser.close).toHaveBeenCalled();
+  });
+
+  it('scans a page that never goes network-idle and warns about it', async () => {
+    const timeout = Object.assign(new Error('Timeout 10000ms exceeded'), { name: 'TimeoutError' });
+    mockPage.waitForLoadState.mockRejectedValueOnce(timeout);
+    mockPage.evaluate.mockResolvedValue({ innerText: 'Live feed', description: '', labels: [] });
+
+    const entries = await extractRenderedEntries('http://localhost:4173', ['/live']);
+
+    expect(entries).toEqual([{ route: '/live', text: 'Live feed' }]);
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('http://localhost:4173/live still had network traffic'));
   });
 
   it('closes the browser even when scraping throws', async () => {
@@ -511,7 +588,8 @@ describe('run', () => {
   beforeEach(() => {
     workspace = mkdtempSync(join(tmpdir(), 'spellcheck-run-'));
     original = { ...process.env };
-    Object.assign(process.env, VALID_ENV, { GITHUB_WORKSPACE: workspace });
+    // GITHUB_HEAD_REF matches VALID_ENV's BRANCH, so files come off disk.
+    Object.assign(process.env, VALID_ENV, { GITHUB_WORKSPACE: workspace, GITHUB_HEAD_REF: 'main' });
   });
 
   afterEach(() => {
@@ -523,7 +601,7 @@ describe('run', () => {
     it('sets SPELL_ERRORS to an empty JSON array when there is nothing to report', async () => {
       process.env.DIFF = 'clean.md';
       writeFileSync(join(workspace, 'clean.md'), 'clean text');
-      execSync.mockReturnValue('');
+      spawnSync.mockImplementation(cspellReports());
 
       const result = await run();
 
@@ -536,11 +614,7 @@ describe('run', () => {
       writeFileSync(join(workspace, 'a.md'), 'bad wrod');
       writeFileSync(join(workspace, 'b.md'), 'clean text');
 
-      execSync.mockImplementation((command) => {
-        const tempPath = command.match(/"([^"]+)"$/)[1];
-        const content = readFileSync(tempPath, 'utf-8');
-        return content.includes('wrod') ? `${tempPath}:1:5 - Unknown word (wrod)\n` : '';
-      });
+      spawnSync.mockImplementation(cspellReports(wrodReport('1:5')));
 
       const result = await run();
 
@@ -560,14 +634,8 @@ describe('run', () => {
       writeFileSync(join(workspace, 'good.md'), 'clean text');
       writeFileSync(join(workspace, 'bad.md'), 'a wrod here');
 
-      execSync.mockImplementation((command) => {
-        if (command === 'git ls-files') {
-          return 'good.md\nbad.md\nREADME.txt\n';
-        }
-        const tempPath = command.match(/"([^"]+)"$/)[1];
-        const content = readFileSync(tempPath, 'utf-8');
-        return content.includes('wrod') ? `${tempPath}:1:3 - Unknown word (wrod)\n` : '';
-      });
+      execSync.mockReturnValue('good.md\nbad.md\nREADME.txt\n');
+      spawnSync.mockImplementation(cspellReports(wrodReport('1:3')));
 
       const result = await run();
 
@@ -592,11 +660,7 @@ describe('run', () => {
         ])
       );
 
-      execSync.mockImplementation((command) => {
-        const tempPath = command.match(/"([^"]+)"$/)[1];
-        const content = readFileSync(tempPath, 'utf-8');
-        return content.includes('wrod') ? `${tempPath}:1:3 - Unknown word (wrod)\n` : '';
-      });
+      spawnSync.mockImplementation(cspellReports(wrodReport('1:3')));
 
       const result = await run();
 
@@ -614,7 +678,7 @@ describe('run', () => {
       process.env.BASE_URL = 'http://localhost:4173';
       process.env.ROUTES = '/';
       mockPage.evaluate.mockResolvedValue({ innerText: 'clean text', description: '', labels: [] });
-      execSync.mockReturnValue('');
+      spawnSync.mockImplementation(cspellReports());
 
       const result = await run();
 

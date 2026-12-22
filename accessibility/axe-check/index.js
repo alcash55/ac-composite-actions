@@ -1,6 +1,7 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 import * as core from "@actions/core";
+import { pathToFileURL } from "node:url";
 
 const DEFAULT_TAGS = ["wcag2a", "wcag2aa"];
 
@@ -70,6 +71,32 @@ export function loadResultsEntries(absolutePath) {
   });
 }
 
+/** How long to wait for network idle after the load event. */
+export const NETWORK_IDLE_TIMEOUT_MS = 10_000;
+
+/**
+ * Navigates and waits for the page to settle. goto's own "networkidle" wait
+ * threw on any page that polls, holds a socket open or streams analytics, and
+ * failed the whole check on a page that had rendered fine. So wait for load,
+ * then give network idle a bounded try and say so when it never comes.
+ * @param {import("playwright").Page} page
+ * @param {string} url
+ */
+export async function gotoSettled(page, url) {
+  await page.goto(url, { waitUntil: "load" });
+
+  try {
+    await page.waitForLoadState("networkidle", { timeout: NETWORK_IDLE_TIMEOUT_MS });
+  } catch (e) {
+    if (e?.name !== "TimeoutError") {
+      throw e;
+    }
+    core.warning(
+      `${url} still had network traffic ${NETWORK_IDLE_TIMEOUT_MS / 1000}s after load. Scanned it as it was then.`
+    );
+  }
+}
+
 /**
  * Drives its own browser to run @axe-core/playwright per route. This is the
  * path for a repo with no e2e infrastructure of its own — a repo already
@@ -107,7 +134,7 @@ export async function runAxeSelfDriven(baseUrl, routes, tags) {
 
       try {
         const page = await context.newPage();
-        await page.goto(new URL(route, baseUrl).toString(), { waitUntil: "networkidle" });
+        await gotoSettled(page, new URL(route, baseUrl).toString());
         const results = await new AxeBuilder({ page }).withTags(tags).analyze();
         entries.push({ route, violations: results.violations });
       } finally {
@@ -119,35 +146,6 @@ export async function runAxeSelfDriven(baseUrl, routes, tags) {
   } finally {
     await browser.close();
   }
-}
-
-/**
- * Builds a human-readable summary of every violation, grouped by route —
- * the same shape as Portfolio's own accessibility.spec.ts failure message,
- * so a red run tells you what broke without opening a separate report.
- * @param {{ route: string, violations: object[] }[]} entries
- * @returns {string|null} null when every route is clean
- */
-export function summarizeViolations(entries) {
-  const withViolations = entries.filter((entry) => entry.violations.length > 0);
-
-  if (withViolations.length === 0) {
-    return null;
-  }
-
-  return withViolations
-    .map((entry) => {
-      const lines = entry.violations
-        .map(
-          (v) =>
-            `  - [${v.impact ?? "unknown"}] ${v.id}: ${(v.nodes ?? []).length} node(s) -- ${v.help}${
-              v.helpUrl ? ` (${v.helpUrl})` : ""
-            }`
-        )
-        .join("\n");
-      return `${entry.route}:\n${lines}`;
-    })
-    .join("\n\n");
 }
 
 /**
@@ -168,6 +166,11 @@ export async function run() {
     ? loadResultsEntries(join(workspace, config.resultsPath))
     : await runAxeSelfDriven(config.baseUrl, config.routes, config.tags);
 
+  // An empty results file used to pass as a clean run that checked nothing.
+  if (entries.length === 0) {
+    throw new Error(`${config.resultsPath} lists no routes, so nothing was checked.`);
+  }
+
   for (const entry of entries) {
     if (entry.violations.length === 0) {
       core.info(`No axe violations for ${entry.route}`);
@@ -180,9 +183,9 @@ export async function run() {
   return entries;
 }
 
-// Only self-execute as the action entrypoint; importing this module for tests
-// must not launch a browser or touch the filesystem outside a test's control.
-if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead made the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     await run();
   } catch (e) {

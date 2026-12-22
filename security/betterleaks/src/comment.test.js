@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-process.env.NODE_ENV = 'test';
 const { validateReport } = await import('./comment.js');
 const sha = 'a'.repeat(40);
 const source = { id: 42, event: 'pull_request', head_sha: sha, repository: { full_name: 'owner/repo' }, head_repository: { full_name: 'contributor/fork' } };
