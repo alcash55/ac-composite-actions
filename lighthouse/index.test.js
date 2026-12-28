@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'fs';
+import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { parse } from 'yaml';
@@ -28,6 +28,7 @@ import {
   failureMessage,
   readManifestScores,
   runAudits,
+  renderSummary,
   run,
 } from './index.js';
 
@@ -140,6 +141,33 @@ describe('readConfig RESULTS_DIR safety', () => {
     expect(dir(value)).not.toThrow();
   });
 
+  it('accepts a folder whose name only starts with two dots', () => {
+    expect(dir('..foo')).not.toThrow();
+  });
+
+  const linked = () => {
+    const root = mkdtempSync(join(tmpdir(), 'lh-link-'));
+    const ws = join(root, 'ws');
+    mkdirSync(join(ws, 'real'), { recursive: true });
+    mkdirSync(join(root, 'outside'));
+    symlinkSync(join(root, 'outside'), join(ws, 'out'));
+    symlinkSync(join(root, 'gone'), join(ws, 'dangling'));
+    symlinkSync(join(ws, 'real'), join(ws, 'in'));
+    symlinkSync(ws, join(root, 'ws-link'));
+    return { root, ws };
+  };
+
+  it.each(['out', 'out/lh', 'out/a/b', 'dangling', 'dangling/lh'])('rejects %j, a symlink leading outside', (RESULTS_DIR) => {
+    const { ws } = linked();
+    expect(() => readConfig({ ...BASE, GITHUB_WORKSPACE: ws, RESULTS_DIR })).toThrow(/RESULTS_DIR/);
+  });
+
+  it('accepts a symlink that stays inside, and a workspace reached through one', () => {
+    const { root, ws } = linked();
+    expect(() => readConfig({ ...BASE, GITHUB_WORKSPACE: ws, RESULTS_DIR: 'in/lh' })).not.toThrow();
+    expect(() => readConfig({ ...BASE, GITHUB_WORKSPACE: join(root, 'ws-link'), RESULTS_DIR: 'real/lh' })).not.toThrow();
+  });
+
   it('runAudits never deletes outside the workspace: run() fails before lhci for ".."', async () => {
     const lhci = vi.fn();
     await run({ ...BASE, RESULTS_DIR: '..', GITHUB_WORKSPACE: mkdtempSync(join(tmpdir(), 'lh-ws-')) }, { lhci, chromePath: '/c' });
@@ -194,6 +222,70 @@ describe('buildLhciConfig', () => {
       'categories:performance',
       'categories:seo',
     ]);
+  });
+});
+
+describe('server inputs', () => {
+  const WS = '/ws';
+  const PORTFOLIO = {
+    GITHUB_WORKSPACE: WS,
+    ROUTES: '/',
+    WORKING_DIRECTORY: 'frontend',
+    BUILD_COMMAND: 'bun run build',
+    SERVER_COMMAND: 'bunx vite preview --host 127.0.0.1 --port 4175 --strictPort',
+    SERVER_READY_PATTERN: 'Local',
+  };
+
+  it('builds the lhci server config for the Portfolio call', () => {
+    const { collect } = buildLhciConfig(readConfig(PORTFOLIO), 'mobile', '/o').ci;
+    expect(collect).toMatchObject({
+      url: ['http://127.0.0.1:4175/'],
+      startServerCommand: "cd '/ws/frontend' && bunx vite preview --host 127.0.0.1 --port 4175 --strictPort",
+      startServerReadyPattern: 'Local',
+      startServerReadyTimeout: 60000,
+    });
+  });
+
+  it('quotes a working directory holding spaces and quotes', () => {
+    const config = readConfig({ ...PORTFOLIO, WORKING_DIRECTORY: "it's here" });
+    expect(buildLhciConfig(config, 'mobile', '/o').ci.collect.startServerCommand).toMatch(/^cd '\/ws\/it'\\''s here' && /);
+  });
+
+  it('leaves the ready pattern to lhci when unset, and derives the URL from PORT', () => {
+    const config = readConfig({ ROUTES: '/a', SERVER_COMMAND: 'serve', PORT: '8080', SERVER_READY_TIMEOUT: '5000' });
+    const { collect } = buildLhciConfig(config, 'mobile', '/o').ci;
+    expect(collect.url).toEqual(['http://127.0.0.1:8080/a']);
+    expect(collect).not.toHaveProperty('startServerReadyPattern');
+    expect(collect.startServerReadyTimeout).toBe(5000);
+  });
+
+  it('sends no server fields with only BASE_URL', () => {
+    const { collect } = buildLhciConfig(readConfig(BASE), 'mobile', '/o').ci;
+    expect(Object.keys(collect).sort()).toEqual(['numberOfRuns', 'settings', 'url']);
+  });
+
+  it('SERVER_COMMAND wins over BASE_URL, and the log says so', async () => {
+    const lhci = vi.fn(() => ({ status: 1 }));
+    await run({ ...BASE, SERVER_COMMAND: 'serve', GITHUB_WORKSPACE: mkdtempSync(join(tmpdir(), 'lh-ws-')) }, { lhci, chromePath: '/c' });
+    expect(core.info).toHaveBeenCalledWith(expect.stringMatching(/SERVER_COMMAND.*BASE_URL.*ignored/));
+    expect(readConfig({ ROUTES: '/', BASE_URL: 'http://other', SERVER_COMMAND: 'serve' }).baseUrl).toBe('http://127.0.0.1:4175');
+  });
+
+  it.each([
+    [{ PORT: '0' }, /PORT.*"0"/],
+    [{ PORT: '70000' }, /PORT.*"70000"/],
+    [{ PORT: 'x' }, /PORT/],
+    [{ SERVER_READY_TIMEOUT: '1m' }, /SERVER_READY_TIMEOUT.*"1m"/],
+    [{ SERVER_READY_PATTERN: '(' }, /SERVER_READY_PATTERN.*"\("/],
+  ])('rejects %j', (override, message) => {
+    expect(() => readConfig({ ...PORTFOLIO, ...override })).toThrow(message);
+  });
+
+  it('a server that never printed the pattern fails naming it, and stops after one form factor', async () => {
+    const lhci = vi.fn(() => ({ status: null, serverNotReady: true }));
+    await run({ ...PORTFOLIO, GITHUB_WORKSPACE: mkdtempSync(join(tmpdir(), 'lh-ws-')) }, { lhci, chromePath: '/c' });
+    expect(lhci).toHaveBeenCalledOnce();
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/SERVER_READY_PATTERN "Local" within 60000 ms/));
   });
 });
 
@@ -500,32 +592,55 @@ describe('playwright version', () => {
   });
 });
 
-describe('action.yml gating and final step', () => {
-  const chromiumStep = doc.runs.steps.find((s) => s.name === 'Install Chromium');
-  const runChromium = (env) => {
-    const bin = mkdtempSync(join(tmpdir(), 'lh-bin-'));
-    const marker = join(bin, 'installed');
-    writeFileSync(join(bin, 'npx'), `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o755 });
-    const r = spawnSync('bash', ['-c', chromiumStep.run], {
-      env: { PATH: `${bin}:${process.env.PATH}`, ACTION_PATH: bin, ...env },
-      encoding: 'utf-8',
-    });
-    return { status: r.status, installed: existsSync(marker) };
-  };
+describe('action.yml build and validation steps', () => {
+  const step = (name) => doc.runs.steps.find((s) => s.name === name);
+  const index = (name) => doc.runs.steps.findIndex((s) => s.name === name);
 
-  it.each([
-    [{ ROUTES: '/', BASE_URL: 'http://x' }, true],
-    [{ ROUTES: '', BASE_URL: 'http://x' }, false],
-    [{ ROUTES: '   ', BASE_URL: 'http://x' }, false],
-    [{ ROUTES: '/', BASE_URL: '' }, false],
-    [{ ROUTES: '/', BASE_URL: ' \t ' }, false],
-  ])('Install Chromium with %j installs: %s, and never errors', (env, installed) => {
-    expect(runChromium(env)).toEqual({ status: 0, installed });
+  it('validates, then builds, then installs, then audits', () => {
+    const order = ['Validate inputs', 'Build the site', 'Install dependencies', 'Install Chromium', 'Lighthouse audit'];
+    expect(order.map(index)).toEqual([0, 1, 2, 3, 4]);
   });
 
-  it('passes ROUTES and BASE_URL to the install step through env', () => {
-    expect(chromiumStep.env.ROUTES).toBe('${{ inputs.ROUTES }}');
-    expect(chromiumStep.env.BASE_URL).toBe('${{ inputs.BASE_URL }}');
+  it('validates the same inputs the audit reads', () => {
+    expect(step('Validate inputs').env).toEqual(step('Lighthouse audit').env);
+  });
+
+  it('the validate step fails with a clear error when neither SERVER_COMMAND nor BASE_URL is set', () => {
+    const r = spawnSync('bash', ['-c', step('Validate inputs').run], {
+      env: { PATH: process.env.PATH, ACTION_PATH: fileURLToPath(new URL('.', import.meta.url)), ROUTES: '/' },
+      encoding: 'utf-8',
+    });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/::error::.*BASE_URL is required when SERVER_COMMAND is empty/);
+  });
+
+  const runBuild = (env) => {
+    const ws = mkdtempSync(join(tmpdir(), 'lh-build-'));
+    mkdirSync(join(ws, 'front end'));
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step('Build the site').run], {
+      cwd: ws,
+      env: { PATH: process.env.PATH, ...env },
+    });
+    return { status: r.status, ws };
+  };
+
+  it('runs BUILD_COMMAND in WORKING_DIRECTORY', () => {
+    const { status, ws } = runBuild({ WORKING_DIRECTORY: 'front end', BUILD_COMMAND: 'echo ok > built.txt' });
+    expect(status).toBe(0);
+    expect(existsSync(join(ws, 'front end', 'built.txt'))).toBe(true);
+  });
+
+  it.each([
+    ['exit 3', 3],
+    ['false | true', 1],
+    ['', 0],
+    ['   ', 0],
+  ])('BUILD_COMMAND %j exits %i', (BUILD_COMMAND, status) => {
+    expect(runBuild({ WORKING_DIRECTORY: '.', BUILD_COMMAND }).status).toBe(status);
+  });
+
+  it('keeps LIGHTHOUSE_RESULTS valid JSON when the audit step never ran', () => {
+    expect(doc.outputs.LIGHTHOUSE_RESULTS.value).toContain("|| '[]'");
   });
 
   it('documents that a form-factor lhci error leaves LIGHTHOUSE_RESULTS partial', () => {
@@ -549,5 +664,60 @@ describe('action.yml gating and final step', () => {
 
   it('passes when nothing missed', () => {
     expect(runFinal({ ASSERTION_FAILURES: '', FAIL_ON_ASSERTION: 'true' }).status).toBe(0);
+  });
+});
+
+describe('renderSummary', () => {
+  const entry = (over = {}) => ({ url: 'http://x/', formFactor: 'mobile', scores: GOOD, floors: FLOORS, passed: true, ...over });
+  const rows = (md) => md.split('\n').filter((l) => l.startsWith('|'));
+
+  it('writes one row per URL and form factor with four scores, four floors and pass', () => {
+    const md = renderSummary([entry(), entry({ formFactor: 'desktop' })]);
+    expect(rows(md)).toHaveLength(4); // head, rule, 2 rows
+    expect(rows(md)[2]).toBe(
+      '| <code>http&#58;//x/</code> | mobile | 0.97 (floor 0.9) | 1 (floor 0.9) | 1 (floor 0.9) | 1 (floor 0.9) | pass |',
+    );
+  });
+
+  it('names each failing category with its score and floor, on the failing row only', () => {
+    const scores = { ...GOOD, performance: 0.5, seo: null };
+    const md = renderSummary([entry({ scores, passed: false }), entry({ formFactor: 'desktop' })]);
+    expect(rows(md)[2]).toMatch(/\| fail&#58; performance 0\.5 &#60; 0\.9, seo has no score, floor 0\.9 \|$/);
+    expect(rows(md)[3]).toMatch(/\| pass \|$/);
+  });
+
+  it('keeps backticks, pipes, newlines and markup inert', () => {
+    const url = 'http://x/`a`|b\n## c\r\n<img src=x>[d](e)_f_';
+    const md = renderSummary([entry({ url })]);
+    expect(rows(md)).toHaveLength(3);
+    expect(rows(md)[2].split('|')).toHaveLength(9);
+    expect(md.split('\n').filter((l) => l.startsWith('##'))).toEqual(['## Lighthouse']);
+    // The URL cell has the one tag we write ourselves; nothing from the URL adds another.
+    expect(rows(md)[2].replace(/^\| <code>(.*?)<\/code> \|/, '| $1 |')).not.toMatch(/[`<>\[\]_]/);
+  });
+
+  it('says so when nothing ran, and lists why', () => {
+    expect(renderSummary([])).toContain('No Lighthouse results.');
+    expect(rows(renderSummary([]))).toEqual([]);
+    expect(renderSummary([], ['lhci broke |\n`x`'])).toContain('- lhci broke &#124; &#96;x&#96;');
+  });
+});
+
+describe('run job summary', () => {
+  const summaryFor = async (scores, extra = {}) => {
+    const ws = mkdtempSync(join(tmpdir(), 'lh-sum-'));
+    const file = join(ws, 'summary.md');
+    await run({ ...BASE, GITHUB_WORKSPACE: ws, GITHUB_STEP_SUMMARY: file, ...extra }, { lhci: fakeLhci(scores), chromePath: '/c' });
+    return readFileSync(file, 'utf-8');
+  };
+
+  it('writes the table on a run that misses a floor', async () => {
+    const md = await summaryFor({ mobile: { ...GOOD, seo: 0.5 }, desktop: GOOD });
+    expect(md.match(/\| pass \|/g)).toHaveLength(2);
+    expect(md.match(/seo 0\.5 &#60; 0\.9/g)).toHaveLength(2);
+  });
+
+  it('writes a summary when the run never started', async () => {
+    expect(await summaryFor({}, { RUNS: 'x' })).toContain('RUNS');
   });
 });
