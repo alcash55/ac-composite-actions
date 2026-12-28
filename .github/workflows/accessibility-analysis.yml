@@ -128,7 +128,7 @@ jobs:
           echo "$AXE_VIOLATIONS" | jq -r '
             def fold: (. // "") | tostring | explode | map(if . < 32 or . == 127 then 32 else . end) | implode;
             .[] | select(.violations | length > 0) |
-            "Route \(.route | fold):\n" + (.violations | map(
+            "Route \(.route | fold)" + (if (.variant // "") != "" then " (\(.variant | fold))" else "" end) + ":\n" + (.violations | map(
               "  - \(.id | fold): " + ([.nodes[]? | (.target | [.. | strings] | join(" ") | fold)] | .[:10] | join(" | ") | if . == "" then "(no nodes)" else . end)
               + (if (.nodes | length) > 10 then " (+\((.nodes | length) - 10) more)" else "" end)
               + " -- [\((.impact // "unknown") | fold)] \(.help | fold)"

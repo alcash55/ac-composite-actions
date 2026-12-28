@@ -9,7 +9,8 @@ inputs:
     description: >
       Path (relative to the checkout) to a JSON file of axe results a
       consumer's own e2e job already computed — a JSON array of
-      { route, violations } entries, where `violations` is exactly the
+      { route, violations } entries, each with an optional string `variant`
+      (for example "phone, dark"), where `violations` is exactly the
       array @axe-core/playwright's `AxeBuilder(...).analyze()` returns as
       `results.violations`. When set, this action skips owning a browser
       entirely. Preferred for a consumer that already runs
@@ -73,7 +74,8 @@ inputs:
 outputs:
   AXE_VIOLATIONS:
     description: >
-      JSON array of { route, violations } entries, one per route checked.
+      JSON array of { route, violations } entries, one per check, each with a
+      string `variant` when the check has a label.
       Always set, "[]" when every route is clean. This action reports and
       does not fail its own step on a violation — a caller decides whether
       that should fail its job (accessibility-analysis.yml, the wrapping

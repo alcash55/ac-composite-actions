@@ -256,7 +256,7 @@ export function formatSpellcheck(data, context = {}) {
 }
 
 /**
- * @param {unknown} data - AXE_VIOLATIONS: array of { route, violations }
+ * @param {unknown} data - AXE_VIOLATIONS: array of { route, violations, variant? }
  * @returns {string} markdown, '' when no route has a violation
  */
 export function formatAxe(data) {
@@ -293,13 +293,17 @@ export function formatAxe(data) {
       return [head, ...selectors].join('\n');
     });
 
-    return `### ${codeSpan(entry.route)}\n\n${items.join('\n')}\n`;
+    const variant = entry.variant ? ` (${codeSpan(entry.variant)})` : '';
+    return `### ${codeSpan(entry.route)}${variant}\n\n${items.join('\n')}\n`;
   });
 
+  // With variants one route has several entries, so counting them as routes overstates it.
+  const noun = routes.some((entry) => entry.variant) ? 'check(s)' : 'route(s)';
+
   return joinWithinLimit(
-    ['## Accessibility violations', '', `axe found ${total} violation(s) on ${routes.length} route(s).`, ''],
+    ['## Accessibility violations', '', `axe found ${total} violation(s) on ${routes.length} ${noun}.`, ''],
     blocks,
-    'route(s)'
+    noun
   );
 }
 

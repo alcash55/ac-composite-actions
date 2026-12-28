@@ -200,6 +200,59 @@ describe('loadResultsEntries', () => {
   });
 });
 
+describe('variant labels', () => {
+  const load = (entries) => {
+    const filePath = join(tmpDir, 'axe-results.json');
+    writeFileSync(filePath, JSON.stringify(entries));
+    return loadResultsEntries(filePath);
+  };
+
+  it('passes a string variant through and adds no key to an entry without one', () => {
+    const input = [
+      { route: '/contact', variant: 'phone, dark', violations: [] },
+      { route: '/', violations: [] },
+    ];
+    expect(JSON.stringify(load(input))).toBe(JSON.stringify(input));
+  });
+
+  it.each([7, { a: 1 }, null])('rejects variant %j, naming the entry index and route', (variant) => {
+    expect(() => load([{ route: '/', violations: [] }, { route: '/contact', variant, violations: [] }])).toThrow(
+      /Entry 1 \(\/contact\).*"variant" must be a string/
+    );
+  });
+
+  it('leaves the log and summary of entries without a variant byte for byte as before', () => {
+    const entries = [{ route: '/', violations: [VIOLATION] }];
+    expect(summarizeViolations(entries)).toBe(
+      'Route /:\n  - image-alt: img -- [critical] Images must have alternate text (https://dequeuniversity.com/rules/axe/image-alt)'
+    );
+    expect(summaryMarkdown(entries)).toBe('## Axe accessibility violations\n\n### `/`\n\n- `image-alt`: `img`\n');
+  });
+
+  it('shows the variant next to the route in the run log and job summary', async () => {
+    writeFileSync(
+      join(tmpDir, 'axe-results.json'),
+      JSON.stringify([
+        { route: '/contact', variant: 'phone, dark', violations: [VIOLATION] },
+        { route: '/', variant: 'desktop\n::error::x', violations: [] },
+      ])
+    );
+    process.env.GITHUB_WORKSPACE = tmpDir;
+    process.env.RESULTS_PATH = 'axe-results.json';
+    process.env.GITHUB_STEP_SUMMARY = join(tmpDir, 'summary.md');
+
+    await run();
+    delete process.env.RESULTS_PATH;
+    delete process.env.GITHUB_STEP_SUMMARY;
+
+    const info = core.info.mock.calls.map(([line]) => line);
+    expect(info).toContain('No axe violations for / (desktop ::error::x)');
+    expect(info.join('\n')).toContain('Route /contact (phone, dark):');
+    expect(core.warning).toHaveBeenCalledWith('1 axe violation(s) for /contact (phone, dark)');
+    expect(core.summary.addRaw.mock.calls[0][0]).toContain('### `/contact` (`phone, dark`)');
+  });
+});
+
 describe('runAxeSelfDriven', () => {
   it('navigates to each route and collects analyze() results', async () => {
     mockAnalyze
@@ -526,6 +579,22 @@ describe.skipIf(!hasJq)('accessibility-analysis.yml failure step', () => {
     const out = execFileSync('jq', ['-r', jqProgram], { input }).toString();
 
     expect(out, `jq output for ${input}`).toContain('image-alt: img.a | #h .i');
+  });
+
+  it('prints the variant next to the route', () => {
+    const doc = parse(
+      readFileSync(new URL('../../.github/workflows/accessibility-analysis.yml', import.meta.url), 'utf-8')
+    );
+    const step = doc.jobs[Object.keys(doc.jobs)[0]].steps.find((st) => st.name === 'Fail on any axe violation');
+    const jqProgram = step.run.match(/jq -r '([\s\S]*?)'\n/)[1];
+    const input = JSON.stringify([
+      { route: '/contact', variant: 'phone,\ndark', violations: [{ id: 'y', help: 'h', nodes: [] }] },
+      { route: '/', violations: [{ id: 'y', help: 'h', nodes: [] }] },
+    ]);
+    const out = execFileSync('jq', ['-r', jqProgram], { input }).toString();
+
+    expect(out, `jq output for ${input}`).toContain('Route /contact (phone, dark):\n');
+    expect(out, `jq output for ${input}`).toContain('Route /:\n');
   });
 
   it('folds newlines and control characters in every printed field', () => {

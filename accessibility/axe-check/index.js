@@ -44,12 +44,12 @@ export function readConfig(env = process.env) {
  * @axe-core/playwright itself (e.g. against a `vite preview` build under its
  * own Playwright suite).
  *
- * Expected shape: a JSON array of { route, violations } per route, where
- * `violations` is exactly the array AxeBuilder(...).analyze() returns as
+ * Expected shape: a JSON array of { route, violations, variant? }, where
+ * `variant` is an optional label such as "phone, dark" and `violations` is exactly the array AxeBuilder(...).analyze() returns as
  * `results.violations` — this action never reshapes or reinterprets it, only
  * aggregates and reports.
  * @param {string} absolutePath
- * @returns {{ route: string, violations: object[] }[]}
+ * @returns {{ route: string, violations: object[], variant?: string }[]}
  */
 export function loadResultsEntries(absolutePath) {
   const raw = JSON.parse(readFileSync(absolutePath, "utf-8"));
@@ -67,7 +67,18 @@ export function loadResultsEntries(absolutePath) {
       throw new Error(`Entry ${index} (${entry.route}) in ${absolutePath} is missing a "violations" array`);
     }
 
-    return { route: entry.route, violations: entry.violations };
+    if (entry.variant !== undefined && typeof entry.variant !== "string") {
+      throw new Error(
+        `Entry ${index} (${entry.route}) in ${absolutePath}: "variant" must be a string, got ${JSON.stringify(entry.variant)}`
+      );
+    }
+
+    // Spreading keeps the key absent, not `variant: undefined`, when the entry has none.
+    return {
+      route: entry.route,
+      ...(entry.variant !== undefined && { variant: entry.variant }),
+      violations: entry.violations,
+    };
   });
 }
 
@@ -172,6 +183,9 @@ function capped(selectors) {
   return { shown: selectors.slice(0, MAX_SELECTORS_PER_VIOLATION), hidden: Math.max(0, selectors.length - MAX_SELECTORS_PER_VIOLATION) };
 }
 
+/** "/contact (phone, dark)", or just the route for an entry without a variant. */
+const labelOf = ({ route, variant }) => (variant ? `${fold(route)} (${fold(variant)})` : fold(route));
+
 /**
  * Builds a human-readable summary of every violation, grouped by route.
  * Each line is `rule id: selector | selector`, Portfolio's own failure
@@ -199,7 +213,7 @@ export function summarizeViolations(entries) {
         })
         .join("\n");
       // "Route" prefix: a route of "::error::x" must not start a log line.
-      return `Route ${fold(entry.route)}:\n${lines}`;
+      return `Route ${labelOf(entry)}:\n${lines}`;
     })
     .join("\n\n");
 }
@@ -227,7 +241,8 @@ export function summaryMarkdown(entries) {
       const more = hidden > 0 ? ` (+${hidden} more)` : "";
       return `- ${codeSpan(v.id)}: ${shown.map(codeSpan).join(" | ") || "(no nodes)"}${more}`;
     });
-    return `### ${codeSpan(entry.route)}\n\n${items.join("\n")}`;
+    const variant = entry.variant ? ` (${codeSpan(entry.variant)})` : "";
+    return `### ${codeSpan(entry.route)}${variant}\n\n${items.join("\n")}`;
   });
 
   return `## Axe accessibility violations\n\n${sections.join("\n\n")}\n`;
@@ -258,9 +273,9 @@ export async function run() {
 
   for (const entry of entries) {
     if (entry.violations.length === 0) {
-      core.info(`No axe violations for ${fold(entry.route)}`);
+      core.info(`No axe violations for ${labelOf(entry)}`);
     } else {
-      core.warning(`${entry.violations.length} axe violation(s) for ${fold(entry.route)}`);
+      core.warning(`${entry.violations.length} axe violation(s) for ${labelOf(entry)}`);
     }
   }
 
