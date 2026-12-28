@@ -11,6 +11,7 @@
  */
 
 import * as core from '@actions/core';
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 /**
@@ -18,6 +19,12 @@ import { pathToFileURL } from 'node:url';
  * format-message, leaving room for the marker and the truncation notice.
  */
 export const MAX_BODY_LENGTH = 60000;
+
+/**
+ * The body reaches upsert-comment in an env var, which Linux caps at 128 KiB.
+ * 60,000 non-ASCII characters can be three times that many bytes.
+ */
+const MAX_BODY_BYTES = 120_000;
 
 /** Room kept free for the "N more not shown" notice joinWithinLimit appends. */
 const NOTICE_RESERVE = 200;
@@ -97,15 +104,18 @@ export function safeUrl(value) {
 export function joinWithinLimit(header, blocks, noun, limit = MAX_BODY_LENGTH) {
   const lines = [...header];
   let length = lines.join('\n').length;
+  let bytes = Buffer.byteLength(lines.join('\n'));
   let shown = 0;
 
   for (const block of blocks) {
     // Reserve room for the notice so appending it cannot push us over.
-    if (length + block.length + NOTICE_RESERVE > limit) {
+    const size = Buffer.byteLength(block);
+    if (length + block.length + NOTICE_RESERVE > limit || bytes + size + NOTICE_RESERVE > MAX_BODY_BYTES) {
       break;
     }
     lines.push(block);
     length += block.length + 1;
+    bytes += size + 1;
     shown += 1;
   }
 
@@ -485,8 +495,22 @@ export function formatComment(kind, rawData, context = {}) {
   return formatter(parseJson(rawData, kind), context);
 }
 
+function readData(path) {
+  let data;
+  try {
+    data = readFileSync(path, 'utf-8');
+  } catch (error) {
+    throw new Error(`DATA_PATH ${path} could not be read: ${error.message}`);
+  }
+  if (!data.trim()) {
+    throw new Error(`DATA_PATH ${path} is empty.`);
+  }
+  return data;
+}
+
 export function run(env = process.env) {
-  const body = formatComment(env.KIND, env.DATA, { repo: env.REPO, sha: env.SHA });
+  const data = env.DATA_PATH ? readData(env.DATA_PATH) : env.DATA;
+  const body = formatComment(env.KIND, data, { repo: env.REPO, sha: env.SHA });
   core.setOutput('BODY', body);
   return body;
 }

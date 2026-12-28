@@ -1,5 +1,7 @@
 import { describe, it, expect, mock } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // Same full core shape as the other test files in this package (#21).
 const core = {
@@ -14,6 +16,7 @@ mock.module('@actions/core', () => core);
 
 const {
   cleanText,
+  joinWithinLimit,
   codeSpan,
   escapeText,
   safeUrl,
@@ -563,6 +566,46 @@ describe('run', () => {
 
     expect(core.setOutput).toHaveBeenCalledWith('BODY', body);
     expect(body).toContain('`zz`');
+  });
+});
+
+describe('run with DATA_PATH', () => {
+  const spelled = (word) => JSON.stringify([{ file: 'a.md', output: `a:1:1 - Unknown word (${word})` }]);
+  const file = (contents) => {
+    const path = join(mkdtempSync(join(tmpdir(), 'data-path-')), 'data.json');
+    writeFileSync(path, contents);
+    return path;
+  };
+
+  it('reads the file, which wins over DATA', () => {
+    const body = run({ KIND: 'spellcheck', DATA: spelled('fromenv'), DATA_PATH: file(spelled('fromfile')) });
+
+    expect(body).toContain('`fromfile`');
+    expect(body).not.toContain('fromenv');
+  });
+
+  it('names the path of a file it cannot read, and does not fall back to DATA', () => {
+    const missing = join(tmpdir(), 'no-such-dir', 'data.json');
+
+    expect(() => run({ KIND: 'spellcheck', DATA: spelled('zz'), DATA_PATH: missing })).toThrow(
+      `DATA_PATH ${missing} could not be read`
+    );
+  });
+
+  it('fails on an empty file, naming the path', () => {
+    const empty = file('');
+
+    expect(() => run({ KIND: 'axe', DATA_PATH: empty })).toThrow(`DATA_PATH ${empty} is empty`);
+  });
+});
+
+describe('comment body size in bytes', () => {
+  // The body reaches the upsert step in an env var, capped at 128 KiB.
+  it('stays under 120,000 bytes for non-ASCII text', () => {
+    const body = joinWithinLimit(['## h'], Array.from({ length: 1000 }, () => '链'.repeat(100)), 'thing(s)');
+
+    expect(Buffer.byteLength(body)).toBeLessThanOrEqual(120_000);
+    expect(body).toContain('more thing(s) not shown');
   });
 });
 

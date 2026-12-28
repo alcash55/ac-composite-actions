@@ -539,7 +539,7 @@ No input is required, but the action fails without either `RESULTS_PATH` or both
 | `VIEWPORTS` | `""` | Space delimited `name=WIDTHxHEIGHT` pairs with unique names, such as `phone=390x844 desktop=1366x800`. Every route runs at every size. Empty means 1280x720 |
 | `COLOR_SCHEMES` | `light` | Space delimited: `light`, `dark`, `no-preference`. Every route runs under each one |
 | `RETRIES` | `1` | Extra attempts for a check that errored, such as a navigation timeout or a crashed browser. Violations are never retried |
-| `WAIT_FOR` | `""` | JavaScript expression that runs in the page. Each scan waits until it is truthy, up to 30 seconds |
+| `WAIT_FOR` | `""` | JavaScript expression or function that runs in the page, such as `() => window.ready === true`. Each scan waits until it is truthy, up to 30 seconds. A function is called and a promise is awaited, so `async` functions work |
 | `BLOCK_EXTERNAL` | `false` | `true` aborts requests and web sockets to origins other than `BASE_URL`'s, blocks service workers, and logs the blocked count per check |
 | `GH_TOKEN` | `""` | Token that can write PR comments. Empty uses the job's `GITHUB_TOKEN` |
 | `GITHUB_ORG` | `""` | `<owner>/<repo>` to comment on. Empty uses the running repo |
@@ -568,14 +568,27 @@ self-driven routes would pass.
 | Output | Description |
 |---|---|
 | `AXE_VIOLATIONS` | JSON array of `{ route, violations, variant? }`, one per check. Always set when the check completes, `"[]"` when there is nothing to list |
+| `AXE_VIOLATIONS_PATH` | Path of a file on the runner holding the same JSON. Read this in a later step of the same job |
 
 `violations` is exactly what `AxeBuilder(...).analyze()` returns as `results.violations`, and a
 `RESULTS_PATH` file uses the same shape. `variant` is an optional string such as `phone, dark`.
 Self-driven entries have one only when `VIEWPORTS` is set or `COLOR_SCHEMES` lists more than one.
 
+A large site's results do not fit in an environment variable, which Linux caps at 128 KB. Putting
+`AXE_VIOLATIONS` in `env:` then fails the step with `Argument list too long`. Read the file instead:
+
+```yaml
+- run: jq '[.[].violations[]] | length' "$RESULTS"
+  env:
+    RESULTS: ${{ steps.axe.outputs.AXE_VIOLATIONS_PATH }}
+```
+
+GitHub caps a job's outputs at 1 MB, so the action warns when `AXE_VIOLATIONS` passes that.
+
 For each violating element, the run log, the job summary and the PR comment show its selector. The
 log and summary list up to 10 per rule, the comment up to 3. Fork PRs get no comment but still get
-the log and summary.
+the log and summary. A summary or comment too large for GitHub ends with a count of what it left
+out, and the log keeps the full list.
 
 The browser is cached the same way as [`lighthouse`](#browser-and-cache), so both actions share it.
 
@@ -802,7 +815,8 @@ the comment by adding nothing. Call it directly only to comment on output from y
 | Input | Required | Default | Description |
 |---|---|---|---|
 | `KIND` | ✅ | — | `spellcheck`, `axe`, `lighthouse`, `ats`, `secrets`, or `failure` (a workflow's failure notice). Also names the comment's hidden marker |
-| `DATA` | ✅ | — | The checker's JSON output (`axe`: `AXE_VIOLATIONS`; `lighthouse`: `LIGHTHOUSE_RESULTS`; `ats`: `toJSON(steps.<id>.outputs)`; `failure`: `{workflow, subject, run_url}`). A clean result (such as `[]`) removes the old comment, except for `ats`, which keeps it. Empty fails the step, since it means the check step set no output. `failure` is the one kind that accepts empty |
+| `DATA` | — | `""` | Required unless `DATA_PATH` is set. The checker's JSON output (`axe`: `AXE_VIOLATIONS`; `lighthouse`: `LIGHTHOUSE_RESULTS`; `ats`: `toJSON(steps.<id>.outputs)`; `failure`: `{workflow, subject, run_url}`). A clean result (such as `[]`) removes the old comment, except for `ats`, which keeps it. Empty fails the step, since it means the check step set no output. `failure` is the one kind that accepts empty |
+| `DATA_PATH` | — | `""` | File holding the same JSON. Wins over `DATA`. A missing, unreadable or empty file fails the step. Use it for results over 128 KB |
 | `COMMENT_KEY` | — | — | Slugified and appended to the marker (`KIND` `ats` + key `fullstack` = `ats-fullstack`), so one check run several times on a PR keeps one comment per run |
 | `COMMENT_ON_PR` | — | `true` | `false` turns commenting off |
 | `GH_TOKEN` | — | the job's `GITHUB_TOKEN` | Token that can write PR comments |
@@ -901,7 +915,10 @@ the pull request on their own, so the author sees what failed without opening th
   the token can't write here (no `pull-requests: write`, or a fork PR), so the step warns and goes
   on. A formatter error, bad `DATA`, or any other API error fails the job, because hiding those
   left stale or missing comments nobody noticed.
-- **Size limit:** the checker output reaches the formatter as an environment variable, and Linux caps one at 128 KB. A larger result (thousands of misspelled files) makes the format step fail with `Argument list too long`, and that fails the job.
+- **Size limit:** Linux caps an environment variable at 128 KB. `axe-check` passes its results as a
+  file (`DATA_PATH`), so their size does not matter. The other checkers pass `DATA`, and a larger
+  result (thousands of misspelled files) fails the job with `Argument list too long`. The comment
+  itself is cut to fit GitHub's limit and says how much it left out.
 - **Permission:** the calling job needs `pull-requests: write` for the default `GITHUB_TOKEN`.
 - **Escaping:** filenames, words, and selectors come from the PR, so they go inside code spans with
   a fence that cannot be closed early, and axe help text is escaped. Only `https` help links are kept.
