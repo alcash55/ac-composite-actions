@@ -52,6 +52,14 @@ inputs:
       no-preference. Every route runs under every scheme.
     required: false
     default: "light"
+  RETRIES:
+    description: >
+      Extra attempts, in self-driven mode, for a check that errored: a
+      navigation timeout, a crashed page or a closed browser. A check that
+      finds violations is a result and is never retried. A non-negative
+      integer.
+    required: false
+    default: "1"
   GH_TOKEN:
     description: Token that can write PR comments. Defaults to the job's GITHUB_TOKEN.
     required: false
@@ -160,6 +168,7 @@ runs:
         TAGS: ${{ inputs.TAGS }}
         VIEWPORTS: ${{ inputs.VIEWPORTS }}
         COLOR_SCHEMES: ${{ inputs.COLOR_SCHEMES }}
+        RETRIES: ${{ inputs.RETRIES }}
 
     # Own marker (`axe`), so this comment never collides with the spellcheck or ATS
     # comment on the same PR.

@@ -36,6 +36,7 @@ const mockContext = {
 const mockBrowser = {
   newContext: vi.fn(() => mockContext),
   close: vi.fn(),
+  isConnected: vi.fn(() => true),
 };
 vi.mock('playwright', () => ({
   chromium: { launch: vi.fn(() => mockBrowser) },
@@ -317,6 +318,90 @@ describe('runAxeSelfDriven', () => {
   });
 });
 
+describe('RETRIES', () => {
+  const scan = (retries) => runAxeSelfDriven('https://example.com', ['/a'], ['wcag2a'], { retries });
+
+  it('retries a failed navigation once and warns with the attempt number', async () => {
+    mockPage.goto.mockRejectedValueOnce(new Error('navigation timeout'));
+
+    await expect(scan(1)).resolves.toEqual([{ route: '/a', violations: [] }]);
+    expect(core.warning).toHaveBeenCalledOnce();
+    expect(core.warning.mock.calls[0][0]).toMatch(/attempt 1 of 2.*\/a.*navigation timeout/);
+    expect(mockContext.close).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails after RETRIES + 1 attempts, naming the route and variant', async () => {
+    mockPage.goto.mockRejectedValue(new Error('navigation timeout'));
+
+    await expect(
+      runAxeSelfDriven('https://example.com', ['/a'], ['wcag2a'], { retries: 2, colorSchemes: ['light', 'dark'] })
+    ).rejects.toThrow('Route /a (light) failed after 3 attempt(s): navigation timeout');
+    expect(mockPage.goto).toHaveBeenCalledTimes(3);
+    expect(mockBrowser.close).toHaveBeenCalledOnce();
+  });
+
+  it('analyzes a route with violations exactly once', async () => {
+    mockAnalyze.mockResolvedValue({ violations: [VIOLATION] });
+
+    await expect(scan(3)).resolves.toEqual([{ route: '/a', violations: [VIOLATION] }]);
+    expect(mockAnalyze).toHaveBeenCalledOnce();
+  });
+
+  it('retries a failed analyze, such as a crashed page', async () => {
+    mockAnalyze.mockRejectedValueOnce(new Error('Page crashed'));
+
+    await expect(scan(1)).resolves.toHaveLength(1);
+    expect(mockAnalyze).toHaveBeenCalledTimes(2);
+  });
+
+  it('launches a new browser when the old one disconnected', async () => {
+    mockPage.goto.mockRejectedValueOnce(new Error('browser has been closed'));
+    mockBrowser.isConnected.mockReturnValueOnce(false);
+
+    await expect(scan(1)).resolves.toHaveLength(1);
+    expect(chromium.launch).toHaveBeenCalledTimes(2);
+    expect(mockBrowser.close).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a browser launch that fails', async () => {
+    chromium.launch.mockRejectedValueOnce(new Error('spawn failed'));
+
+    await expect(scan(1)).resolves.toHaveLength(1);
+    expect(chromium.launch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the check error when closing the dead context also fails', async () => {
+    mockPage.goto.mockRejectedValue(new Error('Page crashed'));
+    mockContext.close.mockRejectedValueOnce(new Error('context already gone'));
+
+    await expect(scan(0)).rejects.toThrow('failed after 1 attempt(s): Page crashed');
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('context already gone'));
+  });
+
+  it.each([
+    [undefined, 1],
+    ['', 1],
+    ['0', 0],
+    ['3', 3],
+  ])('reads RETRIES %j as %i', (value, expected) => {
+    expect(readConfig({ RESULTS_PATH: 'x.json', RETRIES: value }).retries).toBe(expected);
+  });
+
+  it.each(['-1', 'abc', '1.5', ' '])('rejects RETRIES %j before the browser launches', async (value) => {
+    process.env.BASE_URL = 'https://example.com';
+    process.env.ROUTES = '/';
+    process.env.RETRIES = value;
+    try {
+      await expect(run()).rejects.toThrow(`RETRIES: "${value}"`);
+      expect(chromium.launch).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.RETRIES;
+      delete process.env.BASE_URL;
+      delete process.env.ROUTES;
+    }
+  });
+});
+
 describe('parseViewports', () => {
   it('parses space delimited name=WIDTHxHEIGHT pairs', () => {
     expect(parseViewports(' phone=390x844  desktop=1366x800 ')).toEqual([
@@ -424,6 +509,7 @@ describe('action.yml forwards the self-driven inputs', () => {
   it.each([
     ['VIEWPORTS', ''],
     ['COLOR_SCHEMES', 'light'],
+    ['RETRIES', '1'],
   ])('%s is declared with default %j and passed through env', (name, value) => {
     expect(doc.inputs[name]?.default, `inputs.${name}.default`).toBe(value);
     expect(step.env[name]).toBe(`\${{ inputs.${name} }}`);

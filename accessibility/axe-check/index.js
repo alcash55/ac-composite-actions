@@ -63,7 +63,7 @@ export function parseColorSchemes(value = "") {
  * whole point of this action is to fail loudly when it cannot check
  * anything, not to report a clean run that never ran.
  * @returns {{ resultsPath: string|null, baseUrl: string|null, routes: string[], tags: string[],
- *   viewports: { name: string, width: number, height: number }[], colorSchemes: string[] }}
+ *   viewports: { name: string, width: number, height: number }[], colorSchemes: string[], retries: number }}
  */
 export function readConfig(env = process.env) {
   const resultsPath = env.RESULTS_PATH || null;
@@ -84,7 +84,12 @@ export function readConfig(env = process.env) {
   const viewports = parseViewports(env.VIEWPORTS);
   const colorSchemes = parseColorSchemes(env.COLOR_SCHEMES);
 
-  return { resultsPath, baseUrl, routes, tags, viewports, colorSchemes };
+  const retries = env.RETRIES || "1";
+  if (!/^\d+$/.test(retries)) {
+    throw new Error(`RETRIES: "${retries}" is not a non-negative integer`);
+  }
+
+  return { resultsPath, baseUrl, routes, tags, viewports, colorSchemes, retries: Number(retries) };
 }
 
 /**
@@ -175,12 +180,58 @@ export async function gotoSettled(page, url) {
  * @param {object} [options]
  * @param {{ name: string, width: number, height: number }[]} [options.viewports] - empty keeps Playwright's 1280x720
  * @param {string[]} [options.colorSchemes]
+ * @param {number} [options.retries] - extra attempts for a check that threw. Violations are a result, never retried.
  * @returns {Promise<{ route: string, violations: object[], variant?: string }[]>}
  */
-export async function runAxeSelfDriven(baseUrl, routes, tags, { viewports = [], colorSchemes = ["light"] } = {}) {
+export async function runAxeSelfDriven(
+  baseUrl,
+  routes,
+  tags,
+  { viewports = [], colorSchemes = ["light"], retries = 0 } = {}
+) {
   const { chromium } = await import("playwright");
   const { default: AxeBuilder } = await import("@axe-core/playwright");
-  const browser = await chromium.launch();
+  // Launched inside the first check, so a browser that dies on launch is retried like any other.
+  let browser;
+  // A cleanup failure is reported but never replaces the error of the check itself.
+  const closeQuietly = async (target, name) => {
+    try {
+      await target?.close();
+    } catch (e) {
+      core.warning(`Closing the ${name} failed: ${e.message}`);
+    }
+  };
+
+  const scan = async ({ route, contextOptions, variant }) => {
+    if (!browser?.isConnected()) {
+      await closeQuietly(browser, "browser");
+      browser = await chromium.launch();
+    }
+
+    // A dedicated context per check, not the single page browser.newPage()
+    // hands back. @axe-core/playwright's analyze() opens its own blank
+    // page via page.context().newPage() to collect results, and Playwright
+    // refuses that call on the implicit context browser.newPage() creates
+    // ("Please use browser.newContext()"). That implicit context only
+    // allows one page. A context per check also means none inherits
+    // cookies or storage a previous one's page set.
+    const context = await browser.newContext(contextOptions);
+    let entry;
+
+    try {
+      const page = await context.newPage();
+      await gotoSettled(page, new URL(route, baseUrl).toString());
+      const results = await new AxeBuilder({ page }).withTags(tags).analyze();
+      entry = { route, ...(variant && { variant }), violations: results.violations };
+    } catch (e) {
+      // A dead context often fails to close too.
+      await closeQuietly(context, "context");
+      throw e;
+    }
+
+    await context.close();
+    return entry;
+  };
 
   try {
     const entries = [];
@@ -201,29 +252,25 @@ export async function runAxeSelfDriven(baseUrl, routes, tags, { viewports = [], 
       )
     );
 
-    for (const { route, contextOptions, variant } of checks) {
-      // A dedicated context per check, not the single page browser.newPage()
-      // hands back. @axe-core/playwright's analyze() opens its own blank
-      // page via page.context().newPage() to collect results, and Playwright
-      // refuses that call on the implicit context browser.newPage() creates
-      // ("Please use browser.newContext()"). That implicit context only
-      // allows one page. A context per check also means none inherits
-      // cookies or storage a previous one's page set.
-      const context = await browser.newContext(contextOptions);
+    for (const check of checks) {
+      const label = labelOf(check);
 
-      try {
-        const page = await context.newPage();
-        await gotoSettled(page, new URL(route, baseUrl).toString());
-        const results = await new AxeBuilder({ page }).withTags(tags).analyze();
-        entries.push({ route, ...(variant && { variant }), violations: results.violations });
-      } finally {
-        await context.close();
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          entries.push(await scan(check));
+          break;
+        } catch (e) {
+          if (attempt > retries) {
+            throw new Error(`Route ${label} failed after ${attempt} attempt(s): ${e.message}`, { cause: e });
+          }
+          core.warning(`Check attempt ${attempt} of ${retries + 1} for ${label} failed, retrying: ${e.message}`);
+        }
       }
     }
 
     return entries;
   } finally {
-    await browser.close();
+    await closeQuietly(browser, "browser");
   }
 }
 
