@@ -89,6 +89,14 @@ inputs:
     description: Port SERVER_COMMAND listens on. It does not set the server's port, so keep the two the same.
     required: false
     default: "4175"
+  UPLOAD_ARTIFACT:
+    description: Upload RESULTS_DIR as a workflow artifact, also when the check fails. "false" skips it.
+    required: false
+    default: "true"
+  ARTIFACT_RETENTION_DAYS:
+    description: Days GitHub keeps the report artifact.
+    required: false
+    default: "7"
   FAIL_ON_ASSERTION:
     description: Fail the job when any score is under its floor. "false" reports without failing. An lhci error always fails.
     required: false
@@ -191,8 +199,38 @@ runs:
         SERVER_READY_TIMEOUT: ${{ inputs.SERVER_READY_TIMEOUT }}
         PORT: ${{ inputs.PORT }}
 
-    # Keep this step last. Later tickets add summary, artifact and comment
-    # steps above it, so the job goes red only after those have run.
+    # Upload names must be unique in a workflow run. The hash tells apart matrix
+    # legs and several calls, including two uses of one reusable workflow,
+    # where GITHUB_JOB is the same.
+    - name: Name the report artifact
+      id: artifact
+      if: ${{ always() && inputs.UPLOAD_ARTIFACT != 'false' && steps.lighthouse.outputs.REPORT_PATH != '' }}
+      shell: bash
+      run: |
+        hash=$(printf '%s\0' "$JOB_INDEX" "$WORKING_DIRECTORY" "$BASE_URL" "$SERVER_COMMAND" "$ROUTES" "$FORM_FACTORS" "$RESULTS_DIR" | sha256sum | cut -c1-8)
+        echo "NAME=lighthouse-$GITHUB_JOB-$GITHUB_RUN_ATTEMPT-$hash" >> "$GITHUB_OUTPUT"
+      env:
+        JOB_INDEX: ${{ strategy.job-index }}
+        WORKING_DIRECTORY: ${{ inputs.WORKING_DIRECTORY }}
+        BASE_URL: ${{ inputs.BASE_URL }}
+        SERVER_COMMAND: ${{ inputs.SERVER_COMMAND }}
+        ROUTES: ${{ inputs.ROUTES }}
+        FORM_FACTORS: ${{ inputs.FORM_FACTORS }}
+        RESULTS_DIR: ${{ inputs.RESULTS_DIR }}
+
+    # include-hidden-files: the default RESULTS_DIR starts with a dot, which
+    # upload-artifact skips otherwise.
+    - name: Upload the reports
+      if: ${{ always() && steps.artifact.outcome == 'success' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.artifact.outputs.NAME }}
+        path: ${{ steps.lighthouse.outputs.REPORT_PATH }}
+        include-hidden-files: true
+        retention-days: ${{ inputs.ARTIFACT_RETENTION_DAYS }}
+
+    # Keep this step last, so the job goes red only after the steps above it
+    # have published the results.
     - name: Fail on assertion
       if: ${{ always() }}
       shell: bash

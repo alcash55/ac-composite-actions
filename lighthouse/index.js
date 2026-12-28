@@ -1,5 +1,5 @@
 import { spawn } from "child_process";
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { pathToFileURL } from "node:url";
@@ -207,6 +207,36 @@ export function failureMessage(entries) {
     .join("\n");
 }
 
+// Markdown and HTML read nothing into a numeric entity, so text in a cell stays text.
+const cell = (text) =>
+  String(text)
+    .replace(/\s+/g, " ")
+    .replace(/[^A-Za-z0-9 ./-]/gu, (c) => `&#${c.codePointAt(0)};`);
+
+/** The job summary: one row per URL and form factor, then why anything could not run. */
+export function renderSummary(entries, errors = []) {
+  const score = (n) => (Number.isFinite(n) ? show(n) : "-");
+  const rows = entries.map((entry) => {
+    const misses = evaluateScores(entry.scores, entry.floors).map((m) =>
+      Number.isFinite(m.score)
+        ? `${m.category} ${show(m.score)} &#60; ${show(m.floor)}`
+        : `${m.category} has no score, floor ${show(m.floor)}`,
+    );
+    const scores = CATEGORIES.map((c) => `${score(entry.scores[c])} (floor ${show(entry.floors[c])})`);
+    const result = entry.passed ? "pass" : `fail&#58; ${misses.join(", ")}`;
+    return `| ${[cell(entry.url), entry.formFactor, ...scores, result].join(" | ")} |`;
+  });
+
+  const table = rows.length
+    ? [
+        "| URL | Form factor | Performance | Accessibility | Best practices | SEO | Result |",
+        "|---|---|---|---|---|---|---|",
+        ...rows,
+      ]
+    : ["No Lighthouse results."];
+  return ["## Lighthouse", "", ...table, "", ...errors.map((e) => `- ${cell(e)}`), ""].join("\n");
+}
+
 // Matches @lhci/utils assertions.js: pessimistic fails on any non-finite run,
 // every other method asserts over the finite ones.
 function aggregate(values, aggregation) {
@@ -368,6 +398,8 @@ export function validate(env = process.env) {
 export async function run(env = process.env, deps = {}) {
   const workspace = env.GITHUB_WORKSPACE ?? process.cwd();
   let config;
+  let entries = [];
+  let errors = [];
 
   try {
     config = readConfig(env);
@@ -375,7 +407,7 @@ export async function run(env = process.env, deps = {}) {
       core.info("SERVER_COMMAND is set, so BASE_URL is ignored");
     }
     const lhci = deps.lhci ?? lhciRunner({ ...config, chromePath: deps.chromePath ?? (await playwrightChromePath()) });
-    const { entries, errors } = await runAudits(config, lhci, workspace);
+    ({ entries, errors } = await runAudits(config, lhci, workspace));
     const failures = failureMessage(entries);
 
     core.setOutput("LIGHTHOUSE_RESULTS", JSON.stringify(entries));
@@ -394,7 +426,11 @@ export async function run(env = process.env, deps = {}) {
     core.setOutput("REPORT_PATH", resolve(workspace, config?.resultsDir ?? ".lighthouseci/results"));
     core.setOutput("ASSERTION_FAILURES", "");
     core.setFailed(`Lighthouse action failed: ${e.message}`);
+    errors = [e.message];
   }
+
+  // Here, not in a later step, so the table exists before anything can fail the job.
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, renderSummary(entries, errors));
 }
 
 // Run only as the entry point, so tests can import helpers. Checking NODE_ENV

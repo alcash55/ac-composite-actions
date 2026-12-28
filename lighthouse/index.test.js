@@ -28,6 +28,7 @@ import {
   failureMessage,
   readManifestScores,
   runAudits,
+  renderSummary,
   run,
 } from './index.js';
 
@@ -663,5 +664,59 @@ describe('action.yml build and validation steps', () => {
 
   it('passes when nothing missed', () => {
     expect(runFinal({ ASSERTION_FAILURES: '', FAIL_ON_ASSERTION: 'true' }).status).toBe(0);
+  });
+});
+
+describe('renderSummary', () => {
+  const entry = (over = {}) => ({ url: 'http://x/', formFactor: 'mobile', scores: GOOD, floors: FLOORS, passed: true, ...over });
+  const rows = (md) => md.split('\n').filter((l) => l.startsWith('|'));
+
+  it('writes one row per URL and form factor with four scores, four floors and pass', () => {
+    const md = renderSummary([entry(), entry({ formFactor: 'desktop' })]);
+    expect(rows(md)).toHaveLength(4); // head, rule, 2 rows
+    expect(rows(md)[2]).toBe(
+      '| http&#58;//x/ | mobile | 0.97 (floor 0.9) | 1 (floor 0.9) | 1 (floor 0.9) | 1 (floor 0.9) | pass |',
+    );
+  });
+
+  it('names each failing category with its score and floor, on the failing row only', () => {
+    const scores = { ...GOOD, performance: 0.5, seo: null };
+    const md = renderSummary([entry({ scores, passed: false }), entry({ formFactor: 'desktop' })]);
+    expect(rows(md)[2]).toMatch(/\| fail&#58; performance 0\.5 &#60; 0\.9, seo has no score, floor 0\.9 \|$/);
+    expect(rows(md)[3]).toMatch(/\| pass \|$/);
+  });
+
+  it('keeps backticks, pipes, newlines and markup inert', () => {
+    const url = 'http://x/`a`|b\n## c\r\n<img src=x>[d](e)_f_';
+    const md = renderSummary([entry({ url })]);
+    expect(rows(md)).toHaveLength(3);
+    expect(rows(md)[2].split('|')).toHaveLength(9);
+    expect(md.split('\n').filter((l) => l.startsWith('##'))).toEqual(['## Lighthouse']);
+    expect(rows(md)[2]).not.toMatch(/[`<>\[\]_]/);
+  });
+
+  it('says so when nothing ran, and lists why', () => {
+    expect(renderSummary([])).toContain('No Lighthouse results.');
+    expect(rows(renderSummary([]))).toEqual([]);
+    expect(renderSummary([], ['lhci broke |\n`x`'])).toContain('- lhci broke &#124; &#96;x&#96;');
+  });
+});
+
+describe('run job summary', () => {
+  const summaryFor = async (scores, extra = {}) => {
+    const ws = mkdtempSync(join(tmpdir(), 'lh-sum-'));
+    const file = join(ws, 'summary.md');
+    await run({ ...BASE, GITHUB_WORKSPACE: ws, GITHUB_STEP_SUMMARY: file, ...extra }, { lhci: fakeLhci(scores), chromePath: '/c' });
+    return readFileSync(file, 'utf-8');
+  };
+
+  it('writes the table on a run that misses a floor', async () => {
+    const md = await summaryFor({ mobile: { ...GOOD, seo: 0.5 }, desktop: GOOD });
+    expect(md.match(/\| pass \|/g)).toHaveLength(2);
+    expect(md.match(/seo 0\.5 &#60; 0\.9/g)).toHaveLength(2);
+  });
+
+  it('writes a summary when the run never started', async () => {
+    expect(await summaryFor({}, { RUNS: 'x' })).toContain('RUNS');
   });
 });
