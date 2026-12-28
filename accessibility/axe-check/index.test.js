@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { parse } from 'yaml';
 import { fileURLToPath } from 'url';
 import { execFileSync, spawnSync } from 'child_process';
@@ -469,7 +469,9 @@ describe('WAIT_FOR', () => {
   it('waits for the expression after navigation and before analyze, on every check', async () => {
     const calls = [];
     mockPage.goto.mockImplementation(async () => calls.push('goto'));
-    mockPage.waitForFunction.mockImplementation(async (text) => calls.push(`wait ${text}`));
+    mockPage.waitForFunction.mockImplementation(async (text) =>
+      calls.push(text.includes(expression) ? `wait ${expression}` : `wait ${text}`)
+    );
     mockAnalyze.mockImplementation(async () => (calls.push('analyze'), { violations: [] }));
 
     await scan({ waitFor: expression });
@@ -831,6 +833,25 @@ describe('run log lines', () => {
   });
 });
 
+describe('summaryMarkdown past the 1 MiB job summary cap', () => {
+  // GitHub drops the whole summary of a step that writes more than 1 MiB.
+  const violation = (i) => ({ id: `rule-${i}`, nodes: [{ target: [`.${'é'.repeat(1000)}`] }] });
+  const entries = [{ route: '/', violations: Array.from({ length: 700 }, (_, i) => violation(i)) }];
+
+  it('stays under the cap and says how many violations it left out', () => {
+    const markdown = summaryMarkdown(entries);
+    const listed = markdown.match(/^- `rule-/gm).length;
+
+    expect(Buffer.byteLength(markdown)).toBeLessThan(1024 * 1024);
+    expect(listed).toBeGreaterThan(0);
+    expect(markdown).toContain(`_${700 - listed} more violation(s) not shown here.`);
+  });
+
+  it('adds no notice to a summary that fits', () => {
+    expect(summaryMarkdown([{ route: '/', violations: [violation(0)] }])).not.toContain('not shown');
+  });
+});
+
 describe('run', () => {
   const originalWorkspace = process.env.GITHUB_WORKSPACE;
 
@@ -922,6 +943,30 @@ describe('run', () => {
       );
     });
 
+    it('writes the same JSON to a new file under RUNNER_TEMP each run', async () => {
+      const entries = [{ route: '/', violations: [VIOLATION] }];
+      const paths = () => core.setOutput.mock.calls.filter(([name]) => name === 'AXE_VIOLATIONS_PATH').map(([, path]) => path);
+      vi.stubEnv('RUNNER_TEMP', tmpDir);
+      try {
+        await runWith(entries);
+        await run();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      const [first, second] = paths();
+      expect(dirname(first)).toBe(tmpDir);
+      expect(second).not.toBe(first);
+      expect(readFileSync(first, 'utf-8')).toBe(JSON.stringify(entries));
+    });
+
+    it('warns that AXE_VIOLATIONS is too big for a job output past 1 MB', async () => {
+      const big = { ...VIOLATION, help: 'h'.repeat(600_000) };
+      await runWith([{ route: '/', violations: [big] }]);
+
+      expect(core.warning.mock.calls.map(([line]) => line).join('\n').slice(0, 2000)).toContain('AXE_VIOLATIONS_PATH');
+    });
+
     it('writes no summary and logs no violation lines on a clean run', async () => {
       await runWith([{ route: '/', violations: [] }]);
 
@@ -952,7 +997,7 @@ describe.skipIf(!hasJq)('accessibility-analysis.yml failure step', () => {
       readFileSync(new URL('../../.github/workflows/accessibility-analysis.yml', import.meta.url), 'utf-8')
     );
     const step = doc.jobs[Object.keys(doc.jobs)[0]].steps.find((st) => st.name === 'Fail on any axe violation');
-    const jqProgram = step.run.match(/jq -r '([\s\S]*?)'\n/)[1];
+    const jqProgram = step.run.match(/jq -r '([\s\S]*?)' "\$AXE_VIOLATIONS_PATH"\n/)[1];
 
     const input = JSON.stringify([
       { route: '/', violations: [{ id: 'image-alt', impact: 'critical', help: 'Alt', nodes: [{ target: ['img.a'] }, { target: [['#h', '.i']] }] }] },
@@ -967,7 +1012,7 @@ describe.skipIf(!hasJq)('accessibility-analysis.yml failure step', () => {
       readFileSync(new URL('../../.github/workflows/accessibility-analysis.yml', import.meta.url), 'utf-8')
     );
     const step = doc.jobs[Object.keys(doc.jobs)[0]].steps.find((st) => st.name === 'Fail on any axe violation');
-    const jqProgram = step.run.match(/jq -r '([\s\S]*?)'\n/)[1];
+    const jqProgram = step.run.match(/jq -r '([\s\S]*?)' "\$AXE_VIOLATIONS_PATH"\n/)[1];
     const input = JSON.stringify([
       { route: '/contact', variant: 'phone,\ndark', violations: [{ id: 'y', help: 'h', nodes: [] }] },
       { route: '/', violations: [{ id: 'y', help: 'h', nodes: [] }] },
@@ -983,7 +1028,7 @@ describe.skipIf(!hasJq)('accessibility-analysis.yml failure step', () => {
       readFileSync(new URL('../../.github/workflows/accessibility-analysis.yml', import.meta.url), 'utf-8')
     );
     const step = doc.jobs[Object.keys(doc.jobs)[0]].steps.find((st) => st.name === 'Fail on any axe violation');
-    const jqProgram = step.run.match(/jq -r '([\s\S]*?)'\n/)[1];
+    const jqProgram = step.run.match(/jq -r '([\s\S]*?)' "\$AXE_VIOLATIONS_PATH"\n/)[1];
     const evil = (name) => `x\n::error::${name}-injected\u0007`;
 
     const input = JSON.stringify([

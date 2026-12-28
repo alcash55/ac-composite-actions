@@ -79,7 +79,21 @@ const FADING_HTML = `<!doctype html>
   </body>
 </html>`;
 
-const PAGES = { '/target-size': TARGET_SIZE_HTML, '/dark-only': DARK_ONLY_HTML, '/fading': FADING_HTML };
+// The same fade under a policy that forbids eval, with its script in a file.
+const STRICT_CSP = "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'";
+const STRICT_CSP_HTML = FADING_HTML.replace(/<script>[\s\S]*<\/script>/, '<script src="/fade.js"></script>');
+const FADE_JS = `setTimeout(() => {
+  const text = document.getElementById('text');
+  text.style.color = '#222';
+  window.ready = true;
+}, 3000);`;
+
+const PAGES = {
+  '/target-size': TARGET_SIZE_HTML,
+  '/dark-only': DARK_ONLY_HTML,
+  '/fading': FADING_HTML,
+  '/strict-csp': STRICT_CSP_HTML,
+};
 
 describe('runAxeSelfDriven (real browser)', () => {
   let server;
@@ -87,7 +101,14 @@ describe('runAxeSelfDriven (real browser)', () => {
 
   beforeAll(async () => {
     server = createServer((req, res) => {
-      res.writeHead(200, { 'Content-Type': 'text/html' });
+      if (req.url === '/fade.js') {
+        res.writeHead(200, { 'Content-Type': 'text/javascript' });
+        return res.end(FADE_JS);
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/html',
+        ...(req.url === '/strict-csp' && { 'Content-Security-Policy': STRICT_CSP }),
+      });
       res.end(PAGES[req.url] ?? FIXTURE_HTML);
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -159,6 +180,23 @@ describe('runAxeSelfDriven (real browser)', () => {
     expect(await ids(''), 'without WAIT_FOR').toEqual(['color-contrast']);
     expect(await ids('document.querySelector("#text").dataset.ready === "1"'), 'with WAIT_FOR').toEqual([]);
   }, 30000);
+
+  // Each of these is truthy as a value while the page is still mid-fade.
+  it.each([
+    ['an arrow function', '() => window.ready === true'],
+    ['an async arrow function', 'async () => window.ready === true'],
+    ['a function expression', 'function () { return window.ready === true; }'],
+    ['an expression ending in a semicolon', 'window.ready === true;'],
+    ['a promise of a boolean', 'Promise.resolve(window.ready === true)'],
+  ])(
+    'waits on a strict CSP page for %s',
+    async (_, waitFor) => {
+      const [entry] = await runAxeSelfDriven(baseUrl, ['/strict-csp'], DEFAULT_TAGS, { waitFor });
+
+      expect(entry.violations.map((v) => v.id), `violations after WAIT_FOR \`${waitFor}\``).toEqual([]);
+    },
+    30000
+  );
 
   it('blocks requests to a second origin and keeps the BASE_URL origin', async () => {
     const hits = { external: 0, local: 0 };

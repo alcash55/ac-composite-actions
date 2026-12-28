@@ -1,5 +1,7 @@
-import { readFileSync } from "fs";
+import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
+import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
 import * as core from "@actions/core";
 import { pathToFileURL } from "node:url";
 
@@ -89,7 +91,7 @@ export function readConfig(env = process.env) {
     throw new Error(`RETRIES: "${retries}" is not a non-negative integer`);
   }
 
-  // Page code. It only ever goes to page.waitForFunction as a string.
+  // Page code. It only ever goes to the page as a string.
   const waitFor = (env.WAIT_FOR || "").trim();
 
   const blockExternal = env.BLOCK_EXTERNAL || "false";
@@ -181,6 +183,27 @@ export async function gotoSettled(page, url) {
 }
 
 /**
+ * WAIT_FOR as one page script that polls itself and calls a function value.
+ * Handed a bare string, Playwright takes its value as the answer, and a
+ * function or a pending promise is truthy. It also evals that string again on
+ * each later frame, which a strict CSP refuses. This is evaluated once.
+ * @param {string} waitFor
+ */
+function waitForScript(waitFor) {
+  // A trailing semicolon is legal on its own and a syntax error in parentheses.
+  const expression = waitFor.replace(/[;\s]+$/, "");
+  return `(async () => {
+  for (;;) {
+    let value = (${expression}
+    );
+    if (typeof value === "function") value = value();
+    if (await value) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+})()`;
+}
+
+/**
  * Aborts every request and web socket leaving `origin`, so a scan cannot pass
  * on something the runner can reach but the next one cannot. Playwright does
  * not route the hops of a redirect, so those still go out.
@@ -231,7 +254,7 @@ async function blockOtherOrigins(context, origin) {
  * @param {{ name: string, width: number, height: number }[]} [options.viewports] - empty keeps Playwright's 1280x720
  * @param {string[]} [options.colorSchemes]
  * @param {number} [options.retries] - extra attempts for a check that threw. Violations are a result, never retried.
- * @param {string} [options.waitFor] - expression the page must make truthy before the scan
+ * @param {string} [options.waitFor] - expression, or function, the page must make truthy before the scan
  * @param {boolean} [options.blockExternal] - abort requests to origins other than baseUrl's
  * @returns {Promise<{ route: string, violations: object[], variant?: string }[]>}
  */
@@ -286,7 +309,7 @@ export async function runAxeSelfDriven(
       await gotoSettled(page, new URL(route, baseUrl).toString());
       if (waitFor) {
         try {
-          await page.waitForFunction(waitFor);
+          await page.waitForFunction(waitForScript(waitFor));
         } catch (e) {
           throw new Error(`WAIT_FOR \`${waitFor}\` failed: ${e.message}`, { cause: e });
         }
@@ -411,6 +434,27 @@ export function summarizeViolations(entries) {
 // newlines are what let one escape a markdown code span, so they become spaces.
 const codeSpan = (text) => `\`${fold(text).replace(/`+/g, " ").trim() || " "}\``;
 
+/** GitHub drops a step's whole job summary past 1 MiB. The rest is for the notice. */
+const MAX_SUMMARY_BYTES = 1000 * 1024;
+
+/** Whole lines up to the cap, then how many violations are missing. */
+function capSummary(markdown) {
+  if (Buffer.byteLength(markdown) <= MAX_SUMMARY_BYTES) {
+    return markdown;
+  }
+
+  const lines = markdown.split("\n");
+  let bytes = 0;
+  let kept = 0;
+  while (bytes + Buffer.byteLength(lines[kept]) + 1 <= MAX_SUMMARY_BYTES) {
+    bytes += Buffer.byteLength(lines[kept]) + 1;
+    kept += 1;
+  }
+
+  const hidden = lines.slice(kept).filter((line) => line.startsWith("- ")).length;
+  return `${lines.slice(0, kept).join("\n")}\n\n_${hidden} more violation(s) not shown here. The run log lists every one._\n`;
+}
+
 /**
  * The job summary body: the same content as summarizeViolations, as markdown
  * with every page-controlled value in a code span.
@@ -434,17 +478,32 @@ export function summaryMarkdown(entries) {
     return `### ${codeSpan(entry.route)}${variant}\n\n${items.join("\n")}`;
   });
 
-  return `## Axe accessibility violations\n\n${sections.join("\n\n")}\n`;
+  return capSummary(`## Axe accessibility violations\n\n${sections.join("\n\n")}\n`);
 }
 
+/** GitHub's limit on a job's outputs, measured as UTF-16. */
+const MAX_JOB_OUTPUT_BYTES = 1024 * 1024;
+
 /**
- * Writes the AXE_VIOLATIONS output. Always called, even when every route is
+ * Writes the AXE_VIOLATIONS output, and the same JSON to a file named by
+ * AXE_VIOLATIONS_PATH. Linux caps one env var at 128 KiB, so a later step that
+ * needs a large result has to read the file. Always called, even when every route is
  * clean, so downstream steps can rely on valid JSON rather than an output
  * that only exists when there is something to report.
  * @param {{ route: string, violations: object[] }[]} entries
  */
 export function setOutputs(entries) {
-  core.setOutput("AXE_VIOLATIONS", JSON.stringify(entries));
+  const json = JSON.stringify(entries);
+  core.setOutput("AXE_VIOLATIONS", json);
+
+  // Unique per run, so two calls in one job do not overwrite each other.
+  const path = join(process.env.RUNNER_TEMP || tmpdir(), `axe-violations-${randomUUID()}.json`);
+  writeFileSync(path, json);
+  core.setOutput("AXE_VIOLATIONS_PATH", path);
+
+  if (json.length * 2 > MAX_JOB_OUTPUT_BYTES) {
+    core.warning("AXE_VIOLATIONS is over 1 MB, too large to pass on as a job output. Read the file at AXE_VIOLATIONS_PATH.");
+  }
 }
 
 export async function run() {

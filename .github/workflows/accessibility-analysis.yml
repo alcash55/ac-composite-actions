@@ -150,18 +150,19 @@ jobs:
       # CI check for a repo with no accessibility gate of its own, so it
       # gates here: a violation fails the job, the same way axe violations
       # already fail Portfolio's own accessibility.spec.ts assertions.
+      # The results are read from a file: one env var holds at most 128 KiB.
       - name: Fail on any axe violation
         env:
-          AXE_VIOLATIONS: ${{ steps.axe_check.outputs.AXE_VIOLATIONS }}
+          AXE_VIOLATIONS_PATH: ${{ steps.axe_check.outputs.AXE_VIOLATIONS_PATH }}
         run: |
           # An empty output used to give jq nothing to count, and the job
           # failed with "Axe found  accessibility violation(s)".
-          if [ -z "$AXE_VIOLATIONS" ]; then
-            echo "::error::axe-check set no AXE_VIOLATIONS output, so there is nothing to gate on."
+          if [ ! -s "$AXE_VIOLATIONS_PATH" ]; then
+            echo "::error::axe-check wrote no results to \"$AXE_VIOLATIONS_PATH\", so there is nothing to gate on."
             exit 1
           fi
 
-          total=$(echo "$AXE_VIOLATIONS" | jq '[.[].violations[]] | length')
+          total=$(jq '[.[].violations[]] | length' "$AXE_VIOLATIONS_PATH")
 
           if [ "$total" -eq 0 ]; then
             echo "No axe violations on any checked route."
@@ -169,7 +170,7 @@ jobs:
           fi
 
           echo "::error::Axe found $total accessibility violation(s):"
-          echo "$AXE_VIOLATIONS" | jq -r '
+          jq -r '
             def fold: (. // "") | tostring | explode | map(if . < 32 or . == 127 then 32 else . end) | implode;
             .[] | select(.violations | length > 0) |
             "Route \(.route | fold)" + (if (.variant // "") != "" then " (\(.variant | fold))" else "" end) + ":\n" + (.violations | map(
@@ -177,5 +178,5 @@ jobs:
               + (if (.nodes | length) > 10 then " (+\((.nodes | length) - 10) more)" else "" end)
               + " -- [\((.impact // "unknown") | fold)] \(.help | fold)"
             ) | join("\n"))
-          '
+          ' "$AXE_VIOLATIONS_PATH"
           exit 1

@@ -120,6 +120,12 @@ outputs:
       that should fail its job (accessibility-analysis.yml, the wrapping
       reusable workflow, does).
     value: ${{ steps.axe_check.outputs.AXE_VIOLATIONS }}
+  AXE_VIOLATIONS_PATH:
+    description: >
+      Path of a file on the runner holding the same JSON as AXE_VIOLATIONS. Read
+      this in a later step: one env var holds at most 128 KiB, and a large site
+      passes that.
+    value: ${{ steps.axe_check.outputs.AXE_VIOLATIONS_PATH }}
 
 runs:
   using: composite
@@ -213,7 +219,7 @@ runs:
       uses: alcash55/ac-composite-actions/notifications/pr-comment@main
       with:
         KIND: axe
-        DATA: ${{ steps.axe_check.outputs.AXE_VIOLATIONS }}
+        DATA_PATH: ${{ steps.axe_check.outputs.AXE_VIOLATIONS_PATH }}
         COMMENT_KEY: ${{ inputs.COMMENT_KEY }}
         COMMENT_ON_PR: ${{ inputs.COMMENT_ON_PR }}
         GH_TOKEN: ${{ inputs.GH_TOKEN }}
