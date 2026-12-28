@@ -1,7 +1,7 @@
 {
   "name": "axe-check",
   "version": "1.0.0",
-  "description": "Run @axe-core/playwright's WCAG 2 A/AA ruleset against a consumer's own axe results or a running site",
+  "description": "Run @axe-core/playwright's WCAG 2.0, 2.1 and 2.2 A/AA ruleset against a consumer's own axe results or a running site",
   "main": "index.js",
   "type": "module",
   "scripts": {

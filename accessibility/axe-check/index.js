@@ -3,7 +3,7 @@ import { join } from "path";
 import * as core from "@actions/core";
 import { pathToFileURL } from "node:url";
 
-const DEFAULT_TAGS = ["wcag2a", "wcag2aa"];
+export const DEFAULT_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 /**
  * Reads and validates every environment variable this action depends on.
@@ -148,6 +148,91 @@ export async function runAxeSelfDriven(baseUrl, routes, tags) {
   }
 }
 
+/** Selectors listed per violation before the rest are counted, not printed. */
+export const MAX_SELECTORS_PER_VIOLATION = 10;
+
+/**
+ * One selector per node, nested `target` arrays (shadow DOM, iframes) flattened
+ * the way format-comment does. Page-controlled text, so control characters are folded
+ * into spaces: a raw newline could start a `::error::` workflow command.
+ */
+// RESULTS_PATH entries can come from PR code, so every field printed to the
+// runner log is untrusted. A raw newline plus `::error::` is a workflow
+// command; control characters (ESC, BEL) can also forge or hide output.
+const fold = (value) => String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ");
+
+function selectorsOf(violation) {
+  return (violation.nodes ?? []).map((node) => {
+    const target = Array.isArray(node?.target) ? node.target.flat(Infinity).join(" ") : String(node?.target ?? "");
+    return fold(target);
+  });
+}
+
+function capped(selectors) {
+  return { shown: selectors.slice(0, MAX_SELECTORS_PER_VIOLATION), hidden: Math.max(0, selectors.length - MAX_SELECTORS_PER_VIOLATION) };
+}
+
+/**
+ * Builds a human-readable summary of every violation, grouped by route.
+ * Each line is `rule id: selector | selector`, Portfolio's own failure
+ * message, so a red run says which elements broke without a PR comment (a
+ * fork PR gets none).
+ * @param {{ route: string, violations: object[] }[]} entries
+ * @returns {string|null} null when every route is clean
+ */
+export function summarizeViolations(entries) {
+  const withViolations = entries.filter((entry) => entry.violations.length > 0);
+
+  if (withViolations.length === 0) {
+    return null;
+  }
+
+  return withViolations
+    .map((entry) => {
+      const lines = entry.violations
+        .map((v) => {
+          const { shown, hidden } = capped(selectorsOf(v));
+          const more = hidden > 0 ? ` (+${hidden} more)` : "";
+          return `  - ${fold(v.id)}: ${shown.join(" | ") || "(no nodes)"}${more} -- [${fold(v.impact ?? "unknown")}] ${fold(v.help)}${
+            v.helpUrl ? ` (${fold(v.helpUrl)})` : ""
+          }`;
+        })
+        .join("\n");
+      // "Route" prefix: a route of "::error::x" must not start a log line.
+      return `Route ${fold(entry.route)}:\n${lines}`;
+    })
+    .join("\n\n");
+}
+
+// Selectors, routes and rule ids are page-controlled text. Backticks and
+// newlines are what let one escape a markdown code span, so they become spaces.
+const codeSpan = (text) => `\`${fold(text).replace(/`+/g, " ").trim() || " "}\``;
+
+/**
+ * The job summary body: the same content as summarizeViolations, as markdown
+ * with every page-controlled value in a code span.
+ * @param {{ route: string, violations: object[] }[]} entries
+ * @returns {string|null} null when every route is clean
+ */
+export function summaryMarkdown(entries) {
+  const withViolations = entries.filter((entry) => entry.violations.length > 0);
+
+  if (withViolations.length === 0) {
+    return null;
+  }
+
+  const sections = withViolations.map((entry) => {
+    const items = entry.violations.map((v) => {
+      const { shown, hidden } = capped(selectorsOf(v));
+      const more = hidden > 0 ? ` (+${hidden} more)` : "";
+      return `- ${codeSpan(v.id)}: ${shown.map(codeSpan).join(" | ") || "(no nodes)"}${more}`;
+    });
+    return `### ${codeSpan(entry.route)}\n\n${items.join("\n")}`;
+  });
+
+  return `## Axe accessibility violations\n\n${sections.join("\n\n")}\n`;
+}
+
 /**
  * Writes the AXE_VIOLATIONS output. Always called, even when every route is
  * clean, so downstream steps can rely on valid JSON rather than an output
@@ -173,13 +258,26 @@ export async function run() {
 
   for (const entry of entries) {
     if (entry.violations.length === 0) {
-      core.info(`No axe violations for ${entry.route}`);
+      core.info(`No axe violations for ${fold(entry.route)}`);
     } else {
-      core.warning(`${entry.violations.length} axe violation(s) for ${entry.route}`);
+      core.warning(`${entry.violations.length} axe violation(s) for ${fold(entry.route)}`);
     }
   }
 
   setOutputs(entries);
+
+  // After setOutputs: an unwritable GITHUB_STEP_SUMMARY throws, and the
+  // output must already be set by then.
+  const text = summarizeViolations(entries);
+  if (text) {
+    core.info(text);
+    // summary.write() throws without GITHUB_STEP_SUMMARY (a local run), and a
+    // violation is a result, not a failure of this step.
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      await core.summary.addRaw(summaryMarkdown(entries), true).write();
+    }
+  }
+
   return entries;
 }
 
