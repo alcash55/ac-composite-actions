@@ -1,21 +1,24 @@
 name: axe accessibility check
 description: >
-  Runs @axe-core/playwright's WCAG 2.0, 2.1 and 2.2 A/AA ruleset either
-  against results a consumer's own e2e job already computed, or by driving
-  its own browser against a running site.
+  Runs @axe-core/playwright's WCAG 2.0, 2.1 and 2.2 A/AA ruleset against
+  results a consumer's own e2e job already computed, by driving its own
+  browser against a running site, or both.
 
 inputs:
   RESULTS_PATH:
     description: >
       Path (relative to the checkout) to a JSON file of axe results a
-      consumer's own e2e job already computed — a JSON array of
-      { route, violations } entries, where `violations` is exactly the
+      consumer's own e2e job already computed: a JSON array of
+      { route, violations } entries, each with an optional string `variant`
+      (for example "phone, dark"), where `violations` is exactly the
       array @axe-core/playwright's `AxeBuilder(...).analyze()` returns as
-      `results.violations`. When set, this action skips owning a browser
-      entirely. Preferred for a consumer that already runs
+      `results.violations`. On its own it installs nothing and starts no
+      browser, which suits a consumer that already runs
       @axe-core/playwright under its own Playwright suite (e.g. one that
-      boots `vite preview` under its own e2e job) — BASE_URL/ROUTES is for a
-      consumer with no e2e infrastructure of its own.
+      boots `vite preview` under its own e2e job). Set it together with
+      BASE_URL and ROUTES to add states only your own tests can reach: the
+      output lists the self-driven entries first, then the file's. An empty
+      file fails the action.
     required: false
     default: ""
   ROUTES:
@@ -25,7 +28,8 @@ inputs:
   BASE_URL:
     description: >
       Base URL of a running, reachable site, for self-driven mode when the
-      action should drive its own browser. Ignored when RESULTS_PATH is set.
+      action should drive its own browser. Setting it installs the
+      dependencies and Chromium, with or without RESULTS_PATH.
       Must be reachable from this job's own runner — a `vite preview`
       server booted inside a different job is not.
     required: false
@@ -38,6 +42,42 @@ inputs:
       supplying RESULTS_PATH is expected to have checked against.
     required: false
     default: "wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa"
+  VIEWPORTS:
+    description: >
+      Space delimited name=WIDTHxHEIGHT pairs for self-driven mode, such as
+      "phone=390x844 desktop=1366x800". Every route runs at every size. Empty
+      keeps Playwright's 1280x720.
+    required: false
+    default: ""
+  COLOR_SCHEMES:
+    description: >
+      Space delimited color schemes for self-driven mode: light, dark,
+      no-preference. Every route runs under every scheme.
+    required: false
+    default: "light"
+  RETRIES:
+    description: >
+      Extra attempts, in self-driven mode, for a check that errored: a
+      navigation timeout, a crashed page or a closed browser. A check that
+      finds violations is a result and is never retried. A non-negative
+      integer.
+    required: false
+    default: "1"
+  WAIT_FOR:
+    description: >
+      A JavaScript expression for self-driven mode. After each navigation the
+      scan waits until it is truthy in the page, for example until a fade-in
+      has finished. It runs in the page, never on the runner. A timeout fails
+      the check, and RETRIES applies.
+    required: false
+    default: ""
+  BLOCK_EXTERNAL:
+    description: >
+      "true" aborts, in self-driven mode, every request and web socket to an
+      origin other than BASE_URL's, and blocks service workers. The log counts
+      the blocked requests per check.
+    required: false
+    default: "false"
   GH_TOKEN:
     description: Token that can write PR comments. Defaults to the job's GITHUB_TOKEN.
     required: false
@@ -73,7 +113,8 @@ inputs:
 outputs:
   AXE_VIOLATIONS:
     description: >
-      JSON array of { route, violations } entries, one per route checked.
+      JSON array of { route, violations } entries, one per check, each with a
+      string `variant` when the check has a label.
       Always set, "[]" when every route is clean. This action reports and
       does not fail its own step on a violation — a caller decides whether
       that should fail its job (accessibility-analysis.yml, the wrapping
@@ -86,32 +127,24 @@ runs:
     - name: Install dependencies
       id: install
       shell: bash
-      # RESULTS_PATH runs entirely from the committed dist/index.js bundle
-      # (yarn build / esbuild) below and never reaches this step — only
-      # self-driven mode (no RESULTS_PATH) still needs a real install, since
-      # it dynamically imports playwright and @axe-core/playwright, which
-      # the bundle deliberately leaves external rather than inlining (see
-      # the check step for why).
-      if: ${{ inputs.RESULTS_PATH == '' }}
+      # Only self-driven mode (BASE_URL set) needs a real install: it
+      # dynamically imports playwright and @axe-core/playwright, which the
+      # committed dist/index.js bundle (yarn build / esbuild) deliberately
+      # leaves external. A RESULTS_PATH-only call runs from that bundle and
+      # never reaches this step.
+      if: ${{ inputs.BASE_URL != '' }}
       run: |
         cd "$ACTION_PATH"
         yarn install --frozen-lockfile --production --non-interactive
       env:
         ACTION_PATH: ${{ github.action_path }}
-        # Only the self-driven path (no RESULTS_PATH) needs a browser at
-        # all, and that is installed explicitly below — a RESULTS_PATH
-        # caller never pays for it.
+        # The browser is installed explicitly below.
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
 
     - name: Install browser for self-driven mode
       id: install_browser
       shell: bash
-      # Also requires BASE_URL, not just an absent RESULTS_PATH. A caller
-      # that supplies neither is misconfigured and the check step throws for
-      # it a moment later — but downloading Chromium first, only to fail on
-      # inputs that were already known to be missing, spends several CI
-      # minutes to reach the same error.
-      if: ${{ inputs.RESULTS_PATH == '' && inputs.BASE_URL != '' }}
+      if: ${{ inputs.BASE_URL != '' }}
       run: |
         cd "$ACTION_PATH"
         npx --yes playwright install --with-deps chromium
@@ -121,21 +154,19 @@ runs:
     - name: ♿ Axe Accessibility Check
       id: axe_check
       shell: bash
-      # RESULTS_PATH runs the committed dist/index.js bundle, no install
-      # required — playwright and @axe-core/playwright are only reachable
-      # through the self-driven branch (runAxeSelfDriven), which a
-      # RESULTS_PATH caller never executes, so the bundle's build script
-      # marks both packages external rather than inlining them: bundling a
-      # browser driver in is a different problem than this action needs to
-      # solve. Self-driven mode still runs from source with the install
-      # above. ci.yml's build-check job rebuilds dist/ from source on every
-      # PR and fails if it has drifted.
+      # With BASE_URL, run from source against the install above. Without it,
+      # run the committed bundle, which needs no install. That covers a
+      # RESULTS_PATH call and also a call with no inputs, which the bundle
+      # rejects. playwright and @axe-core/playwright are only reachable
+      # through runAxeSelfDriven, so the bundle's build script marks both
+      # external rather than inlining a browser driver. ci.yml's build-check
+      # job rebuilds dist/ from source on every PR and fails if it has drifted.
       run: |
-        if [ -n "$RESULTS_PATH" ]; then
-          node "$ACTION_PATH/dist/index.js"
-        else
+        if [ -n "$BASE_URL" ]; then
           cd "$ACTION_PATH"
           node index.js
+        else
+          node "$ACTION_PATH/dist/index.js"
         fi
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -143,6 +174,11 @@ runs:
         ROUTES: ${{ inputs.ROUTES }}
         BASE_URL: ${{ inputs.BASE_URL }}
         TAGS: ${{ inputs.TAGS }}
+        VIEWPORTS: ${{ inputs.VIEWPORTS }}
+        COLOR_SCHEMES: ${{ inputs.COLOR_SCHEMES }}
+        RETRIES: ${{ inputs.RETRIES }}
+        WAIT_FOR: ${{ inputs.WAIT_FOR }}
+        BLOCK_EXTERNAL: ${{ inputs.BLOCK_EXTERNAL }}
 
     # Own marker (`axe`), so this comment never collides with the spellcheck or ATS
     # comment on the same PR.

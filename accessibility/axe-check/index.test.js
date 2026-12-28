@@ -28,14 +28,18 @@ const mockAnalyze = vi.fn();
 const mockPage = {
   goto: vi.fn(),
   waitForLoadState: vi.fn(),
+  waitForFunction: vi.fn(),
 };
 const mockContext = {
   newPage: vi.fn(() => mockPage),
   close: vi.fn(),
+  route: vi.fn(),
+  routeWebSocket: vi.fn(),
 };
 const mockBrowser = {
   newContext: vi.fn(() => mockContext),
   close: vi.fn(),
+  isConnected: vi.fn(() => true),
 };
 vi.mock('playwright', () => ({
   chromium: { launch: vi.fn(() => mockBrowser) },
@@ -48,6 +52,7 @@ vi.mock('@axe-core/playwright', () => ({
 }));
 
 import * as core from '@actions/core';
+import { chromium } from 'playwright';
 import {
   DEFAULT_TAGS,
   readConfig,
@@ -58,6 +63,8 @@ import {
   summaryMarkdown,
   MAX_SELECTORS_PER_VIOLATION,
   run,
+  parseViewports,
+  parseColorSchemes,
 } from './index.js';
 
 const VIOLATION = {
@@ -170,6 +177,63 @@ describe('readConfig', () => {
   });
 });
 
+describe('RESULTS_PATH together with BASE_URL', () => {
+  const FILE = [
+    { route: '/contact', variant: 'contact-errors, phone, dark', violations: [VIOLATION] },
+    { route: '/', violations: [] },
+  ];
+  const NAMES = ['RESULTS_PATH', 'BASE_URL', 'ROUTES', 'GITHUB_WORKSPACE'];
+  let saved;
+
+  beforeEach(() => {
+    saved = NAMES.map((name) => [name, process.env[name]]);
+    process.env.GITHUB_WORKSPACE = tmpDir;
+    process.env.RESULTS_PATH = 'axe-results.json';
+    process.env.BASE_URL = 'https://example.com';
+    process.env.ROUTES = '/';
+  });
+
+  afterEach(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  const writeResults = (entries) => writeFileSync(join(tmpDir, 'axe-results.json'), JSON.stringify(entries));
+
+  it('outputs self-driven entries, then file entries with their variants, without deduping', async () => {
+    writeResults(FILE);
+
+    const entries = await run();
+
+    expect(entries).toEqual([{ route: '/', violations: [] }, ...FILE]);
+    expect(core.setOutput).toHaveBeenCalledWith('AXE_VIOLATIONS', JSON.stringify(entries));
+  });
+
+  it('fails on an empty results file before launching the browser', async () => {
+    writeResults([]);
+
+    await expect(run()).rejects.toThrow('axe-results.json lists no routes');
+    expect(chromium.launch).not.toHaveBeenCalled();
+    expect(core.setOutput).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['BASE_URL', 'ROUTES'],
+    ['ROUTES', 'BASE_URL'],
+  ])('with %s but no %s, checks the file alone and warns', async (present, missing) => {
+    writeResults(FILE);
+    delete process.env[missing];
+
+    await expect(run()).resolves.toEqual(FILE);
+    expect(chromium.launch).not.toHaveBeenCalled();
+    expect(core.warning).toHaveBeenCalledWith(
+      `${present} is set without ${missing}, so only the RESULTS_PATH entries are checked.`
+    );
+  });
+});
+
 describe('loadResultsEntries', () => {
   it('loads a valid results file', () => {
     const filePath = join(tmpDir, 'axe-results.json');
@@ -197,6 +261,59 @@ describe('loadResultsEntries', () => {
     writeFileSync(filePath, JSON.stringify([{ route: '/' }]));
 
     expect(() => loadResultsEntries(filePath)).toThrow(/missing a "violations" array/);
+  });
+});
+
+describe('variant labels', () => {
+  const load = (entries) => {
+    const filePath = join(tmpDir, 'axe-results.json');
+    writeFileSync(filePath, JSON.stringify(entries));
+    return loadResultsEntries(filePath);
+  };
+
+  it('passes a string variant through and adds no key to an entry without one', () => {
+    const input = [
+      { route: '/contact', variant: 'phone, dark', violations: [] },
+      { route: '/', violations: [] },
+    ];
+    expect(JSON.stringify(load(input))).toBe(JSON.stringify(input));
+  });
+
+  it.each([7, { a: 1 }, null])('rejects variant %j, naming the entry index and route', (variant) => {
+    expect(() => load([{ route: '/', violations: [] }, { route: '/contact', variant, violations: [] }])).toThrow(
+      /Entry 1 \(\/contact\).*"variant" must be a string/
+    );
+  });
+
+  it('leaves the log and summary of entries without a variant byte for byte as before', () => {
+    const entries = [{ route: '/', violations: [VIOLATION] }];
+    expect(summarizeViolations(entries)).toBe(
+      'Route /:\n  - image-alt: img -- [critical] Images must have alternate text (https://dequeuniversity.com/rules/axe/image-alt)'
+    );
+    expect(summaryMarkdown(entries)).toBe('## Axe accessibility violations\n\n### `/`\n\n- `image-alt`: `img`\n');
+  });
+
+  it('shows the variant next to the route in the run log and job summary', async () => {
+    writeFileSync(
+      join(tmpDir, 'axe-results.json'),
+      JSON.stringify([
+        { route: '/contact', variant: 'phone, dark', violations: [VIOLATION] },
+        { route: '/', variant: 'desktop\n::error::x', violations: [] },
+      ])
+    );
+    process.env.GITHUB_WORKSPACE = tmpDir;
+    process.env.RESULTS_PATH = 'axe-results.json';
+    process.env.GITHUB_STEP_SUMMARY = join(tmpDir, 'summary.md');
+
+    await run();
+    delete process.env.RESULTS_PATH;
+    delete process.env.GITHUB_STEP_SUMMARY;
+
+    const info = core.info.mock.calls.map(([line]) => line);
+    expect(info).toContain('No axe violations for / (desktop ::error::x)');
+    expect(info.join('\n')).toContain('Route /contact (phone, dark):');
+    expect(core.warning).toHaveBeenCalledWith('1 axe violation(s) for /contact (phone, dark)');
+    expect(core.summary.addRaw.mock.calls[0][0]).toContain('### `/contact` (`phone, dark`)');
   });
 });
 
@@ -258,6 +375,323 @@ describe('runAxeSelfDriven', () => {
     );
     expect(mockContext.close).toHaveBeenCalledOnce();
     expect(mockBrowser.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('RETRIES', () => {
+  const scan = (retries) => runAxeSelfDriven('https://example.com', ['/a'], ['wcag2a'], { retries });
+
+  it('retries a failed navigation once and warns with the attempt number', async () => {
+    mockPage.goto.mockRejectedValueOnce(new Error('navigation timeout'));
+
+    await expect(scan(1)).resolves.toEqual([{ route: '/a', violations: [] }]);
+    expect(core.warning).toHaveBeenCalledOnce();
+    expect(core.warning.mock.calls[0][0]).toMatch(/attempt 1 of 2.*\/a.*navigation timeout/);
+    expect(mockContext.close).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails after RETRIES + 1 attempts, naming the route and variant', async () => {
+    mockPage.goto.mockRejectedValue(new Error('navigation timeout'));
+
+    await expect(
+      runAxeSelfDriven('https://example.com', ['/a'], ['wcag2a'], { retries: 2, colorSchemes: ['light', 'dark'] })
+    ).rejects.toThrow('Route /a (light) failed after 3 attempt(s): navigation timeout');
+    expect(mockPage.goto).toHaveBeenCalledTimes(3);
+    expect(mockBrowser.close).toHaveBeenCalledOnce();
+  });
+
+  it('analyzes a route with violations exactly once', async () => {
+    mockAnalyze.mockResolvedValue({ violations: [VIOLATION] });
+
+    await expect(scan(3)).resolves.toEqual([{ route: '/a', violations: [VIOLATION] }]);
+    expect(mockAnalyze).toHaveBeenCalledOnce();
+  });
+
+  it('retries a failed analyze, such as a crashed page', async () => {
+    mockAnalyze.mockRejectedValueOnce(new Error('Page crashed'));
+
+    await expect(scan(1)).resolves.toHaveLength(1);
+    expect(mockAnalyze).toHaveBeenCalledTimes(2);
+  });
+
+  it('launches a new browser when the old one disconnected', async () => {
+    mockPage.goto.mockRejectedValueOnce(new Error('browser has been closed'));
+    mockBrowser.isConnected.mockReturnValueOnce(false);
+
+    await expect(scan(1)).resolves.toHaveLength(1);
+    expect(chromium.launch).toHaveBeenCalledTimes(2);
+    expect(mockBrowser.close).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a browser launch that fails', async () => {
+    chromium.launch.mockRejectedValueOnce(new Error('spawn failed'));
+
+    await expect(scan(1)).resolves.toHaveLength(1);
+    expect(chromium.launch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the check error when closing the dead context also fails', async () => {
+    mockPage.goto.mockRejectedValue(new Error('Page crashed'));
+    mockContext.close.mockRejectedValueOnce(new Error('context already gone'));
+
+    await expect(scan(0)).rejects.toThrow('failed after 1 attempt(s): Page crashed');
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('context already gone'));
+  });
+
+  it.each([
+    [undefined, 1],
+    ['', 1],
+    ['0', 0],
+    ['3', 3],
+  ])('reads RETRIES %j as %i', (value, expected) => {
+    expect(readConfig({ RESULTS_PATH: 'x.json', RETRIES: value }).retries).toBe(expected);
+  });
+
+  it.each(['-1', 'abc', '1.5', ' '])('rejects RETRIES %j before the browser launches', async (value) => {
+    process.env.BASE_URL = 'https://example.com';
+    process.env.ROUTES = '/';
+    process.env.RETRIES = value;
+    try {
+      await expect(run()).rejects.toThrow(`RETRIES: "${value}"`);
+      expect(chromium.launch).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.RETRIES;
+      delete process.env.BASE_URL;
+      delete process.env.ROUTES;
+    }
+  });
+});
+
+describe('WAIT_FOR', () => {
+  const expression = 'document.querySelector("#ready") !== null';
+  const scan = (options) => runAxeSelfDriven('https://example.com', ['/a', '/b'], ['wcag2a'], options);
+
+  it('waits for the expression after navigation and before analyze, on every check', async () => {
+    const calls = [];
+    mockPage.goto.mockImplementation(async () => calls.push('goto'));
+    mockPage.waitForFunction.mockImplementation(async (text) => calls.push(`wait ${text}`));
+    mockAnalyze.mockImplementation(async () => (calls.push('analyze'), { violations: [] }));
+
+    await scan({ waitFor: expression });
+
+    const one = ['goto', `wait ${expression}`, 'analyze'];
+    expect(calls).toEqual([...one, ...one]);
+    mockPage.goto.mockReset();
+    mockPage.waitForFunction.mockReset();
+  });
+
+  it('does not wait when empty', async () => {
+    await scan({});
+    expect(mockPage.waitForFunction).not.toHaveBeenCalled();
+  });
+
+  it('retries a timeout and names the expression when it gives up', async () => {
+    mockPage.waitForFunction.mockRejectedValue(new Error('Timeout 30000ms exceeded'));
+
+    await expect(scan({ waitFor: expression, retries: 1 })).rejects.toThrow(
+      `Route /a failed after 2 attempt(s): WAIT_FOR \`${expression}\` failed: Timeout 30000ms exceeded`
+    );
+    expect(mockAnalyze).not.toHaveBeenCalled();
+    mockPage.waitForFunction.mockReset();
+  });
+
+  it('never evaluates the expression in Node', () => {
+    globalThis.waitForRanInNode = false;
+    const config = readConfig({ RESULTS_PATH: 'x.json', WAIT_FOR: 'globalThis.waitForRanInNode = true' });
+    expect(config.waitFor).toBe('globalThis.waitForRanInNode = true');
+    expect(globalThis.waitForRanInNode).toBe(false);
+  });
+});
+
+describe('BLOCK_EXTERNAL', () => {
+  const BASE = 'https://example.com/app/';
+
+  // Runs one check and feeds `urls` through the registered route handler
+  // while the page is being analyzed.
+  async function decisions(urls, options = { blockExternal: true }) {
+    const outcome = {};
+    mockAnalyze.mockImplementationOnce(async () => {
+      const handler = mockContext.route.mock.calls[0]?.[1];
+      for (const url of urls) {
+        await handler?.({
+          request: () => ({ url: () => url }),
+          continue: async () => (outcome[url] = 'continue'),
+          abort: async () => (outcome[url] = 'abort'),
+        });
+      }
+      return { violations: [] };
+    });
+    await runAxeSelfDriven(BASE, ['/a'], ['wcag2a'], options);
+    return outcome;
+  }
+
+  it('allows the BASE_URL origin, data: and blob:, and aborts every other origin', async () => {
+    await expect(
+      decisions([
+        'https://example.com/main.js',
+        'data:image/png;base64,AAAA',
+        'blob:https://other.test/uuid',
+        'https://cdn.other.test/x.js',
+        'http://example.com/insecure.js',
+        'https://example.com:8443/port.js',
+      ])
+    ).resolves.toEqual({
+      'https://example.com/main.js': 'continue',
+      'data:image/png;base64,AAAA': 'continue',
+      'blob:https://other.test/uuid': 'continue',
+      'https://cdn.other.test/x.js': 'abort',
+      'http://example.com/insecure.js': 'abort',
+      'https://example.com:8443/port.js': 'abort',
+    });
+    expect(core.info).toHaveBeenCalledWith('Blocked 3 external request(s) for /a');
+  });
+
+  it('closes web sockets to other origins only, and blocks service workers', async () => {
+    await decisions([]);
+    const [matches, handler] = mockContext.routeWebSocket.mock.calls[0];
+    expect(matches(new URL('wss://example.com/hmr'))).toBe(false);
+    expect(matches(new URL('ws://localhost:4000/socket'))).toBe(true);
+    const ws = { close: vi.fn() };
+    handler(ws);
+    expect(ws.close).toHaveBeenCalledOnce();
+    expect(mockBrowser.newContext).toHaveBeenCalledWith({ colorScheme: 'light', serviceWorkers: 'block' });
+  });
+
+  it('routes nothing when off', async () => {
+    await decisions([], {});
+    expect(mockContext.route).not.toHaveBeenCalled();
+    expect(mockContext.routeWebSocket).not.toHaveBeenCalled();
+    expect(mockBrowser.newContext).toHaveBeenCalledWith({ colorScheme: 'light' });
+  });
+
+  it.each([
+    [undefined, false],
+    ['', false],
+    ['false', false],
+    ['true', true],
+  ])('reads %j as %s', (value, expected) => {
+    expect(readConfig({ RESULTS_PATH: 'x.json', BLOCK_EXTERNAL: value }).blockExternal).toBe(expected);
+  });
+
+  it.each(['yes', '1', 'True'])('rejects %j', (value) => {
+    expect(() => readConfig({ RESULTS_PATH: 'x.json', BLOCK_EXTERNAL: value })).toThrow(`BLOCK_EXTERNAL: "${value}"`);
+  });
+});
+
+describe('parseViewports', () => {
+  it('parses space delimited name=WIDTHxHEIGHT pairs', () => {
+    expect(parseViewports(' phone=390x844  desktop=1366x800 ')).toEqual([
+      { name: 'phone', width: 390, height: 844 },
+      { name: 'desktop', width: 1366, height: 800 },
+    ]);
+  });
+
+  it.each([undefined, '', '  '])('returns no viewports for %j', (value) => {
+    expect(parseViewports(value)).toEqual([]);
+  });
+
+  it.each(['phone', 'phone=390', '=390x844', 'phone=0x844', 'phone=390x0', 'phone=-390x844', 'phone=390x844x2'])(
+    'rejects %j, quoting it',
+    (token) => {
+      expect(() => parseViewports(`desktop=1366x800 ${token}`)).toThrow(`"${token}"`);
+    }
+  );
+
+  it('rejects a duplicate name, quoting the second token', () => {
+    expect(() => parseViewports('phone=390x844 phone=400x900')).toThrow('"phone=400x900"');
+  });
+});
+
+describe('parseColorSchemes', () => {
+  it.each([undefined, '', '  '])('defaults %j to light', (value) => {
+    expect(parseColorSchemes(value)).toEqual(['light']);
+  });
+
+  it('accepts light, dark and no-preference', () => {
+    expect(parseColorSchemes('light dark no-preference')).toEqual(['light', 'dark', 'no-preference']);
+  });
+
+  it.each(['Dark', 'sepia', 'light,dark'])('rejects %j, quoting it', (token) => {
+    expect(() => parseColorSchemes(token)).toThrow(`"${token}"`);
+  });
+
+  it('rejects a repeated scheme', () => {
+    expect(() => parseColorSchemes('dark dark')).toThrow('"dark"');
+  });
+});
+
+describe('viewports and color schemes', () => {
+  const viewports = [
+    { name: 'phone', width: 390, height: 844 },
+    { name: 'desktop', width: 1366, height: 800 },
+  ];
+  const routes = Array.from({ length: 12 }, (_, i) => `/r${i}`);
+
+  it('runs every route at every viewport and scheme, each in its own context', async () => {
+    const entries = await runAxeSelfDriven('https://example.com', routes, ['wcag2a'], {
+      viewports,
+      colorSchemes: ['light', 'dark'],
+    });
+
+    expect(entries).toHaveLength(48);
+    expect(entries.slice(0, 4).map((e) => [e.route, e.variant])).toEqual([
+      ['/r0', 'phone, light'],
+      ['/r0', 'phone, dark'],
+      ['/r0', 'desktop, light'],
+      ['/r0', 'desktop, dark'],
+    ]);
+    expect(mockBrowser.newContext).toHaveBeenCalledTimes(48);
+    expect(mockBrowser.newContext).toHaveBeenNthCalledWith(2, {
+      viewport: { width: 390, height: 844 },
+      colorScheme: 'dark',
+    });
+  });
+
+  it('labels by scheme alone when there are several schemes and no viewports', async () => {
+    const entries = await runAxeSelfDriven('https://example.com', ['/'], ['wcag2a'], {
+      colorSchemes: ['light', 'dark'],
+    });
+    expect(entries.map((e) => e.variant)).toEqual(['light', 'dark']);
+  });
+
+  it('adds no variant and no viewport with neither input set', async () => {
+    const entries = await runAxeSelfDriven('https://example.com', ['/'], ['wcag2a']);
+    expect(JSON.stringify(entries)).toBe('[{"route":"/","violations":[]}]');
+    expect(mockBrowser.newContext).toHaveBeenCalledWith({ colorScheme: 'light' });
+  });
+
+  it.each([
+    ['VIEWPORTS', 'phone=big'],
+    ['COLOR_SCHEMES', 'sepia'],
+  ])('rejects a bad %s before the browser launches', async (name, value) => {
+    process.env.BASE_URL = 'https://example.com';
+    process.env.ROUTES = '/';
+    process.env[name] = value;
+    try {
+      await expect(run()).rejects.toThrow(`"${value}"`);
+      expect(chromium.launch).not.toHaveBeenCalled();
+    } finally {
+      delete process.env[name];
+      delete process.env.BASE_URL;
+      delete process.env.ROUTES;
+    }
+  });
+});
+
+describe('action.yml forwards the self-driven inputs', () => {
+  const doc = parse(readFileSync(new URL('./action.yml', import.meta.url), 'utf-8'));
+  const step = doc.runs.steps.find((s) => s.id === 'axe_check');
+
+  it.each([
+    ['VIEWPORTS', ''],
+    ['COLOR_SCHEMES', 'light'],
+    ['RETRIES', '1'],
+    ['WAIT_FOR', ''],
+    ['BLOCK_EXTERNAL', 'false'],
+  ])('%s is declared with default %j and passed through env', (name, value) => {
+    expect(doc.inputs[name]?.default, `inputs.${name}.default`).toBe(value);
+    expect(step.env[name]).toBe(`\${{ inputs.${name} }}`);
+    expect(step.run).not.toContain(`inputs.${name}`);
   });
 });
 
@@ -526,6 +960,22 @@ describe.skipIf(!hasJq)('accessibility-analysis.yml failure step', () => {
     const out = execFileSync('jq', ['-r', jqProgram], { input }).toString();
 
     expect(out, `jq output for ${input}`).toContain('image-alt: img.a | #h .i');
+  });
+
+  it('prints the variant next to the route', () => {
+    const doc = parse(
+      readFileSync(new URL('../../.github/workflows/accessibility-analysis.yml', import.meta.url), 'utf-8')
+    );
+    const step = doc.jobs[Object.keys(doc.jobs)[0]].steps.find((st) => st.name === 'Fail on any axe violation');
+    const jqProgram = step.run.match(/jq -r '([\s\S]*?)'\n/)[1];
+    const input = JSON.stringify([
+      { route: '/contact', variant: 'phone,\ndark', violations: [{ id: 'y', help: 'h', nodes: [] }] },
+      { route: '/', violations: [{ id: 'y', help: 'h', nodes: [] }] },
+    ]);
+    const out = execFileSync('jq', ['-r', jqProgram], { input }).toString();
+
+    expect(out, `jq output for ${input}`).toContain('Route /contact (phone, dark):\n');
+    expect(out, `jq output for ${input}`).toContain('Route /:\n');
   });
 
   it('folds newlines and control characters in every printed field', () => {

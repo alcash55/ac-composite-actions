@@ -10,7 +10,8 @@
 // ci.yml installs Chromium for this action's test job, so this runs there
 // too. It serves its own fixture page on 127.0.0.1 and hits nothing outside
 // the runner. Locally, run `npx playwright install chromium` once.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import AxeBuilder from '@axe-core/playwright';
 import { createServer } from 'http';
 import { DEFAULT_TAGS, runAxeSelfDriven } from './index.js';
 
@@ -38,6 +39,48 @@ const TARGET_SIZE_HTML = `<!doctype html>
   </body>
 </html>`;
 
+// Dark text on the default white passes. Under a dark scheme the background goes
+// near black and the same text fails contrast.
+const DARK_ONLY_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>dark only contrast fixture</title>
+    <style>
+      body { background: #fff; color: #222; }
+      @media (prefers-color-scheme: dark) { body { background: #111; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>dark only contrast fixture</h1>
+      <p>This paragraph is only readable in the light scheme.</p>
+    </main>
+  </body>
+</html>`;
+
+// Starts low contrast and turns readable after 3 s, past the 500 ms of quiet
+// that network idle already waits for. The data attribute is what WAIT_FOR
+// watches, set once the text has its final color.
+const FADING_HTML = `<!doctype html>
+<html lang="en">
+  <head><title>fading fixture</title></head>
+  <body style="background:#fff">
+    <main>
+      <h1>fading fixture</h1>
+      <p id="text" style="color:#ddd">This paragraph fades in.</p>
+    </main>
+    <script>
+      setTimeout(() => {
+        const text = document.getElementById('text');
+        text.style.color = '#222';
+        text.dataset.ready = '1';
+      }, 3000);
+    </script>
+  </body>
+</html>`;
+
+const PAGES = { '/target-size': TARGET_SIZE_HTML, '/dark-only': DARK_ONLY_HTML, '/fading': FADING_HTML };
+
 describe('runAxeSelfDriven (real browser)', () => {
   let server;
   let baseUrl;
@@ -45,7 +88,7 @@ describe('runAxeSelfDriven (real browser)', () => {
   beforeAll(async () => {
     server = createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end(req.url === '/target-size' ? TARGET_SIZE_HTML : FIXTURE_HTML);
+      res.end(PAGES[req.url] ?? FIXTURE_HTML);
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -79,5 +122,74 @@ describe('runAxeSelfDriven (real browser)', () => {
       entries[0].violations.map((v) => v.id),
       'rule ids reported for /target-size with TAGS=wcag2a,wcag2aa'
     ).toEqual([]);
+  }, 30000);
+
+  it('reports a dark scheme only contrast failure under dark and not light', async () => {
+    const entries = await runAxeSelfDriven(baseUrl, ['/dark-only'], DEFAULT_TAGS, {
+      colorSchemes: ['light', 'dark'],
+    });
+
+    expect(entries.map((e) => [e.variant, e.violations.map((v) => v.id)])).toEqual([
+      ['light', []],
+      ['dark', ['color-contrast']],
+    ]);
+  }, 30000);
+
+  it('sizes the page to the requested viewport', async () => {
+    const sizes = [];
+    const spy = vi.spyOn(AxeBuilder.prototype, 'analyze').mockImplementation(async function () {
+      sizes.push(this.page.viewportSize());
+      return { violations: [] };
+    });
+    try {
+      await runAxeSelfDriven(baseUrl, ['/'], DEFAULT_TAGS, {
+        viewports: [{ name: 'phone', width: 390, height: 844 }],
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(sizes).toEqual([{ width: 390, height: 844 }]);
+  }, 30000);
+
+  it('scans after WAIT_FOR is true, not mid-fade', async () => {
+    const ids = async (waitFor) =>
+      (await runAxeSelfDriven(baseUrl, ['/fading'], DEFAULT_TAGS, { waitFor }))[0].violations.map((v) => v.id);
+
+    expect(await ids(''), 'without WAIT_FOR').toEqual(['color-contrast']);
+    expect(await ids('document.querySelector("#text").dataset.ready === "1"'), 'with WAIT_FOR').toEqual([]);
+  }, 30000);
+
+  it('blocks requests to a second origin and keeps the BASE_URL origin', async () => {
+    const hits = { external: 0, local: 0 };
+    const listen = (handler) =>
+      new Promise((resolve) => {
+        const s = createServer(handler);
+        s.listen(0, '127.0.0.1', () => resolve(s));
+      });
+    const external = await listen((req, res) => {
+      hits.external += 1;
+      res.end('');
+    });
+    const app = await listen((req, res) => {
+      if (req.url === '/local.js') {
+        hits.local += 1;
+        return res.end('');
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html lang="en"><head><title>t</title>
+        <script src="/local.js"></script>
+        <script src="http://127.0.0.1:${external.address().port}/ext.js"></script>
+        </head><body><main><h1>t</h1></main></body></html>`);
+    });
+
+    try {
+      await runAxeSelfDriven(`http://127.0.0.1:${app.address().port}`, ['/'], DEFAULT_TAGS, { blockExternal: true });
+    } finally {
+      app.close();
+      external.close();
+    }
+
+    expect(hits, 'requests that reached each server').toEqual({ external: 0, local: 1 });
   }, 30000);
 });

@@ -245,6 +245,47 @@ describe('formatAxe', () => {
     );
   });
 
+  describe('variant', () => {
+    const found = [{ id: 'x', impact: 'minor', help: 'h', nodes: [] }];
+    const headings = (body) => body.split('\n').filter((line) => line.startsWith('### '));
+
+    it('leaves a body without variants byte for byte as before', () => {
+      expect(formatAxe([{ route: '/', violations: found }, { route: '/', violations: found }])).toBe(
+        [
+          '## Accessibility violations',
+          '',
+          'axe found 2 violation(s) on 2 route(s).',
+          '',
+          '### `/`',
+          '',
+          '- **minor** `x`: h, 0 element(s)',
+          '',
+          '### `/`',
+          '',
+          '- **minor** `x`: h, 0 element(s)',
+          '',
+        ].join('\n')
+      );
+    });
+
+    it('names the variant in each heading and keeps one section per entry', () => {
+      const body = formatAxe([
+        { route: '/', variant: 'phone, dark', violations: found },
+        { route: '/', variant: 'desktop, light', violations: found },
+      ]);
+
+      expect(headings(body)).toEqual(['### `/` (`phone, dark`)', '### `/` (`desktop, light`)']);
+      expect(body).toContain('axe found 2 violation(s) on 2 check(s).');
+    });
+
+    it('renders a variant with backticks and newlines inert', () => {
+      const body = formatAxe([{ route: '/', variant: 'a`b\n# Heading @bob', violations: found }]);
+
+      expect(headings(body)).toEqual(['### `/` (``a`b # Heading @bob``)']);
+      expect(body.split('\n').filter((line) => line.startsWith('# '))).toEqual([]);
+    });
+  });
+
   it('returns an empty body when no route has violations', () => {
     expect(formatAxe([{ route: '/', violations: [] }])).toBe('');
     expect(formatAxe([])).toBe('');
