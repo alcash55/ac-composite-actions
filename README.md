@@ -18,7 +18,8 @@ action takes effect immediately for every repo that uses it.
 | [`security/bitwarden-secrets`](#securitybitwarden-secrets) | ✅ Ready | Fetches Bitwarden secrets into masked environment variables |
 | [`ats-check`](#ats-check) | ✅ Ready | Scores a resume PDF for ATS compatibility |
 | [`markdown-checks/spellcheck`](#markdown-checksspellcheck) | ✅ Ready | Spellchecks changed markdown with cspell |
-| [`accessibility/axe-check`](#accessibilityaxe-check) | ✅ Ready | Runs @axe-core/playwright's WCAG 2 A/AA ruleset |
+| [`accessibility/axe-check`](#accessibilityaxe-check) | ✅ Ready | Runs @axe-core/playwright's WCAG 2.0, 2.1 and 2.2 A/AA rules |
+| [`lighthouse`](#lighthouse) | ✅ Ready | Audits routes with Lighthouse and fails on scores under a floor |
 | [`notifications`](#notifications) | ✅ Ready | Posts a PR comment or Discord message |
 | [`notifications/pr-comment`](#notificationspr-comment) | ✅ Ready | Upserts one PR comment per checker, found by a hidden marker |
 | [`notifications/discord-messages`](#notificationsdiscord-messages) | ✅ Ready | Sends a Discord webhook message |
@@ -504,58 +505,94 @@ than replacing it — alongside mocked unit tests for everything else, including
 
 ## `accessibility/axe-check`
 
-Runs [`@axe-core/playwright`](https://www.npmjs.com/package/@axe-core/playwright)'s WCAG 2 A/AA
-ruleset, reading violations from either:
+Runs [`@axe-core/playwright`](https://www.npmjs.com/package/@axe-core/playwright) and reports the
+violations. They come from one or both of these sources:
 
-- `RESULTS_PATH` — a JSON file a consumer's own e2e job already computed (preferred when the
-  consumer already runs `@axe-core/playwright` itself, e.g. against a `vite preview` build under
-  its own Playwright suite — this way the browser is never installed twice), or
-- `BASE_URL` + `ROUTES` — the action drives its own browser instead, for a consumer with no e2e
-  infrastructure of its own. Only this path installs a browser (`npx playwright install`,
-  conditional on `RESULTS_PATH` being unset); the other path skips it entirely.
+- `RESULTS_PATH`, a JSON file your own e2e job already computed. On its own it installs nothing and
+  starts no browser. Prefer it if you already run `@axe-core/playwright`.
+- `BASE_URL` + `ROUTES`, where the action drives its own browser. Setting `BASE_URL` installs the
+  dependencies and Chromium.
 
-Unlike `markdown-checks/spellcheck`, this action does not fail its own step on a violation — it
-only reports `AXE_VIOLATIONS`. Whether that fails a job is a caller decision:
-[`accessibility-analysis.yml`](#accessibility-analysisyml), the reusable workflow that wraps this
-action, does gate on it, because a11y violations are a defect the check exists to catch, not a
-style nit like a typo.
+> **Stricter default tags.** `TAGS` now defaults to `wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa`.
+> Callers on `@main` that do not set it get the WCAG 2.1 and 2.2 A/AA rules too, and a run that
+> passed before can now report violations. To keep the old behavior, set `TAGS: wcag2a,wcag2aa`.
 
-A `RESULTS_PATH` file that lists no routes fails the step, since it means nothing was checked.
-In self-driven mode each route loads to the `load` event, then gets up to 10 seconds to go network
-idle. A route still busy after that is scanned as it was and logged as a warning.
+A violation does not fail this action's step. It only sets `AXE_VIOLATIONS`, and the caller decides
+what fails. [`accessibility-analysis.yml`](#accessibility-analysisyml) fails the job on any
+violation.
+
+In self-driven mode the action runs its own pinned `playwright` and `@axe-core/playwright`, from
+[this action's lockfile](accessibility/axe-check/yarn.lock), not yours. Your suite and the action
+can disagree on newer rules.
 
 ### Inputs
 
-| Input | Required | Default | Description |
-|---|---|---|---|
-| `RESULTS_PATH` | — | `""` | Path to pre-computed `[{ route, violations }]` JSON (`violations` is exactly `AxeBuilder(...).analyze().violations`) — skips owning a browser |
-| `ROUTES` | — | `""` | Space delimited routes to check (self-driven mode, with `BASE_URL`) |
-| `BASE_URL` | — | `""` | Base URL of a running, reachable site (self-driven mode) |
-| `TAGS` | — | `wcag2a,wcag2aa` | Comma delimited axe rule tags for self-driven mode |
-| `GH_TOKEN` | — | the job's `GITHUB_TOKEN` | Token that can write PR comments |
-| `GITHUB_ORG` | — | the running repo | `<owner>/<repo>` to comment on |
-| `COMMENT_ON_PR` | — | `true` | Post the result as a PR comment (see [PR comments](#pr-comments-from-checker-actions)). `false` turns it off |
-| `PR_NUMBER` | — | the triggering PR | Pull request to comment on |
+No input is required, but the action fails without either `RESULTS_PATH` or both `BASE_URL` and
+`ROUTES`.
+
+| Input | Default | Description |
+|---|---|---|
+| `RESULTS_PATH` | `""` | JSON file of precomputed results, relative to the checkout |
+| `ROUTES` | `""` | Space delimited routes, each resolved against `BASE_URL`. A route starting with `/` replaces any path in `BASE_URL` |
+| `BASE_URL` | `""` | Running site, reachable from this job's runner. A server started in another job is not |
+| `TAGS` | `wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa` | Comma delimited axe rule tags |
+| `VIEWPORTS` | `""` | Space delimited `name=WIDTHxHEIGHT` pairs with unique names, such as `phone=390x844 desktop=1366x800`. Every route runs at every size. Empty means 1280x720 |
+| `COLOR_SCHEMES` | `light` | Space delimited: `light`, `dark`, `no-preference`. Every route runs under each one |
+| `RETRIES` | `1` | Extra attempts for a check that errored, such as a navigation timeout or a crashed browser. Violations are never retried |
+| `WAIT_FOR` | `""` | JavaScript expression that runs in the page. Each scan waits until it is truthy, up to 30 seconds |
+| `BLOCK_EXTERNAL` | `false` | `true` aborts requests and web sockets to origins other than `BASE_URL`'s, blocks service workers, and logs the blocked count per check |
+| `GH_TOKEN` | `""` | Token that can write PR comments. Empty uses the job's `GITHUB_TOKEN` |
+| `GITHUB_ORG` | `""` | `<owner>/<repo>` to comment on. Empty uses the running repo |
+| `PR_NUMBER` | `""` | PR to comment on. Empty uses the triggering PR |
+| `COMMENT_KEY` | `""` | Gives this run its own PR comment. Set it when one PR runs the action more than once |
+| `COMMENT_ON_PR` | `true` | Post the result as a [PR comment](#pr-comments-from-checker-actions). `false` turns it off |
+
+`TAGS`, `VIEWPORTS`, `COLOR_SCHEMES`, `RETRIES`, `WAIT_FOR` and `BLOCK_EXTERNAL` apply to
+self-driven mode only.
+
+`BLOCK_EXTERNAL` does not intercept redirects. If `BASE_URL` redirects to another origin, the page
+loads from there and the action blocks that origin's assets. Point `BASE_URL` at the final origin.
+
+Each route loads to the `load` event, then gets up to 10 seconds to go network idle. A route still
+busy after that is scanned as it is and logged as a warning.
+
+### Merging your own results
+
+Set `RESULTS_PATH` together with `BASE_URL` and `ROUTES` to add states only your tests can reach,
+such as a form with errors showing. The output lists the self-driven entries first, then the file's.
+The action does not remove duplicates. An empty results file fails the job, even when the
+self-driven routes would pass.
 
 ### Outputs
 
 | Output | Description |
 |---|---|
-| `AXE_VIOLATIONS` | JSON array of `{ route, violations }` entries, one per route checked. Always set, `"[]"` when every route is clean. |
+| `AXE_VIOLATIONS` | JSON array of `{ route, violations, variant? }`, one per check. Always set when the check completes, `"[]"` when there is nothing to list |
 
-### Example usage — consumer with no e2e infrastructure
+`violations` is exactly what `AxeBuilder(...).analyze()` returns as `results.violations`, and a
+`RESULTS_PATH` file uses the same shape. `variant` is an optional string such as `phone, dark`.
+Self-driven entries have one only when `VIEWPORTS` is set or `COLOR_SCHEMES` lists more than one.
+
+For each violating element, the run log, the job summary and the PR comment show its selector. The
+log and summary list up to 10 per rule, the comment up to 3. Fork PRs get no comment but still get
+the log and summary.
+
+The browser is cached the same way as [`lighthouse`](#browser-and-cache), so both actions share it.
+
+### Example usage with no e2e suite
 
 ```yaml
 - uses: alcash55/ac-composite-actions/accessibility/axe-check@main
   with:
     BASE_URL: https://staging.example.com
     ROUTES: "/ /about /contact"
+    VIEWPORTS: "phone=390x844 desktop=1366x800"
+    COLOR_SCHEMES: "light dark"
 ```
 
-### Example usage — consumer that already runs `@axe-core/playwright`
+### Example usage with your own `@axe-core/playwright` suite
 
-A repo like Portfolio, whose own Playwright suite already runs `AxeBuilder` per route/theme and
-asserts inline, would add one step after its e2e run that serializes what it already computed:
+Have the suite write its results to a file, then hand that file over:
 
 ```yaml
 - name: ♿ Axe Accessibility Check
@@ -569,11 +606,160 @@ asserts inline, would add one step after its e2e run that serializes what it alr
 ```bash
 cd accessibility/axe-check
 yarn
+npx playwright install --with-deps chromium
 yarn test
 ```
 
-Mocked unit tests, including a mocked `playwright` and `@axe-core/playwright` for the self-driven
-path — the same pattern `markdown-checks/spellcheck` uses for its own self-driven rendered mode.
+Unit tests mock `playwright` and `@axe-core/playwright`. The integration test drives a real
+Chromium against a page it serves on localhost.
+
+---
+
+## `lighthouse`
+
+Audits each route with [Lighthouse CI](https://github.com/GoogleChrome/lighthouse-ci) at each form
+factor and fails the job when a score is under its floor. The categories are fixed: performance,
+accessibility, best-practices and seo. A score equal to its floor passes, and a missing score fails.
+
+Point it at a running site with `BASE_URL`, or let it build (`BUILD_COMMAND`) and serve
+(`SERVER_COMMAND`) the site.
+
+**You set up the toolchain.** The action installs no bun, no Node version and no build env for your
+commands. Add those steps before it.
+
+### Inputs
+
+| Input | Default | Portfolio passes | Description |
+|---|---|---|---|
+| `BASE_URL` | `""` | not used | Running site, reachable from this job's runner. Required without `SERVER_COMMAND`, ignored with it |
+| `ROUTES` | required | `/ /projects/portfolio-website /experience/ncr-voyix-docs /contact` | Space delimited paths, each resolved against the base URL. A path starting with `/` replaces any path in `BASE_URL` |
+| `FORM_FACTORS` | `mobile desktop` | default | `mobile`, `desktop` or both |
+| `MIN_PERFORMANCE` | `0.9` | `0.93` | Floor from 0 to 1 |
+| `MIN_ACCESSIBILITY` | `0.9` | `1` | Floor from 0 to 1 |
+| `MIN_BEST_PRACTICES` | `0.9` | `0.96` | Floor from 0 to 1 |
+| `MIN_SEO` | `0.9` | `1` | Floor from 0 to 1 |
+| `RUNS` | `3` | default | Runs per URL and form factor |
+| `AGGREGATION` | `median-run` | default | `median-run`, `median`, `optimistic` or `pessimistic` |
+| `CHROME_FLAGS` | `--no-sandbox --headless=new` | default | Flags passed to Chromium |
+| `LHCI_VERSION` | `0.15.1` | default | `@lhci/cli` version, fetched with `npx` |
+| `RESULTS_DIR` | `.lighthouseci/results` | default | Report folder, one subfolder per form factor. Must be inside the workspace and not the workspace itself |
+| `WORKING_DIRECTORY` | `.` | `frontend` | Folder the build and server commands run in |
+| `BUILD_COMMAND` | `""` | `bun run build` | Runs first. Empty skips it |
+| `SERVER_COMMAND` | `""` | `bunx vite preview --host 127.0.0.1 --port 4175 --strictPort` | Serves the site on `127.0.0.1:PORT` and stays running |
+| `SERVER_READY_PATTERN` | `""` | `Local` | Regular expression the server prints when ready, ignoring case. Empty uses `listen\|ready` |
+| `SERVER_READY_TIMEOUT` | `60000` | default | Milliseconds to wait for that pattern before failing |
+| `PORT` | `4175` | default | Port the action audits when `SERVER_COMMAND` is set |
+| `UPLOAD_ARTIFACT` | `true` | default | Upload `RESULTS_DIR` as an artifact. `false` skips it |
+| `ARTIFACT_RETENTION_DAYS` | `7` | default | Days GitHub keeps the artifact |
+| `GH_TOKEN` | `""` | default | Token for the PR comment. Empty uses the job's `GITHUB_TOKEN` |
+| `GITHUB_ORG` | `""` | default | `<owner>/<repo>` to comment on. Empty uses the running repo |
+| `PR_NUMBER` | `""` | default | PR to comment on. Empty uses the triggering PR |
+| `COMMENT_KEY` | `""` | default | Added to the comment marker and artifact name, so each run keeps its own |
+| `COMMENT_ON_PR` | `true` | default | `false` turns the PR comment off |
+| `FAIL_ON_ASSERTION` | `true` | default | `false` reports scores under a floor without failing. An lhci error still fails |
+
+### Outputs
+
+| Output | Description |
+|---|---|
+| `LIGHTHOUSE_RESULTS` | JSON array with one entry per URL and form factor. `"[]"` when nothing ran. After an lhci error it holds only what did score |
+| `REPORT_PATH` | Absolute path of the report folder |
+
+```json
+[
+  {
+    "url": "http://127.0.0.1:4175/contact",
+    "formFactor": "mobile",
+    "scores": { "performance": 0.97, "accessibility": 1, "best-practices": 1, "seo": 1 },
+    "floors": { "performance": 0.93, "accessibility": 1, "best-practices": 0.96, "seo": 1 },
+    "passed": true
+  }
+]
+```
+
+### Build and server
+
+`BUILD_COMMAND` runs under `bash -eo pipefail`. If it fails, the step exits with its exit code and
+no audit runs.
+
+With `SERVER_COMMAND` set, the action audits `http://127.0.0.1:PORT` and ignores `BASE_URL`. `PORT`
+does not configure your server, so give the command the same port. lhci starts the server once per
+form factor, and the action kills it afterward. If the ready pattern never appears, the job fails.
+
+The command runs as `cd <WORKING_DIRECTORY> && <command>`. Group a compound command, such as
+`{ api & web; }`, so every part runs in that folder.
+
+### When a run fails
+
+All form factors run before the job fails, so a mobile miss still gets you desktop scores. A run
+with a score under its floor leaves, in this order:
+
+1. A job summary table with each URL, form factor, score, floor and result.
+2. The report artifact.
+3. A PR comment.
+4. A failed last step.
+
+This differs from `axe-check`, which never fails its own step on a violation.
+
+An lhci error leaves the summary and, if a report folder exists, the artifact. It writes no comment,
+so an older comment stays, and it fails the job even with `FAIL_ON_ASSERTION: "false"`.
+
+### Reports and artifact
+
+The reports stay in the workspace under `RESULTS_DIR`. If the job commits files, add the folder to
+`.gitignore` or point `RESULTS_DIR` at another ignored folder in the checkout. The upload includes
+hidden files, so never point it at a source folder. Each run deletes the `mobile` or `desktop`
+subfolder before writing it.
+
+The artifact name is `lighthouse-<job>-<attempt>-<hash>`, with the `COMMENT_KEY` before the hash
+when set. The hash covers the matrix leg, `WORKING_DIRECTORY`, `BASE_URL`, `SERVER_COMMAND`,
+`ROUTES`, `FORM_FACTORS`, `RESULTS_DIR` and `COMMENT_KEY`. Two calls in one job that match on all
+of them collide on the name. Give each a different `COMMENT_KEY`.
+
+### PR comment
+
+When any result is under a floor, the action posts one comment with a table per form factor,
+including the passing rows. A later run updates it, and a clean run removes it. Grant the job
+`pull-requests: write`. See [PR comments](#pr-comments-from-checker-actions).
+
+### Browser and cache
+
+The action uses Playwright's Chromium, from the version in its own lockfile. It caches the browser
+under `playwright-chromium-<os>-<playwright version>`. The OS libraries still install on every run.
+
+### Example usage
+
+Portfolio's call, after its own toolchain setup:
+
+```yaml
+- uses: oven-sh/setup-bun@v2
+- run: bun install --frozen-lockfile
+  working-directory: frontend
+- uses: alcash55/ac-composite-actions/lighthouse@main
+  with:
+    WORKING_DIRECTORY: frontend
+    BUILD_COMMAND: bun run build
+    SERVER_COMMAND: bunx vite preview --host 127.0.0.1 --port 4175 --strictPort
+    SERVER_READY_PATTERN: Local
+    ROUTES: /  /projects/portfolio-website  /experience/ncr-voyix-docs  /contact
+    MIN_PERFORMANCE: "0.93"
+    MIN_ACCESSIBILITY: "1"
+    MIN_BEST_PRACTICES: "0.96"
+    MIN_SEO: "1"
+```
+
+### Tests
+
+```bash
+cd lighthouse
+yarn
+npx playwright install --with-deps chromium
+yarn test
+```
+
+The integration test runs a real Lighthouse audit against a page that misses a floor.
+`readme-inputs.test.js` fails when an input table here or in the two analysis workflow sections
+drifts from its YAML.
 
 ---
 
@@ -610,13 +796,13 @@ bun test
 ## `notifications/pr-comment`
 
 Turns a checker's output into one PR comment and keeps it current. `markdown-checks/spellcheck`,
-`accessibility/axe-check`, and `ats-check` call it at the end of their own run, so a caller gets
+`accessibility/axe-check`, `lighthouse`, and `ats-check` call it from their own run, so a caller gets
 the comment by adding nothing. Call it directly only to comment on output from your own check.
 
 | Input | Required | Default | Description |
 |---|---|---|---|
-| `KIND` | ✅ | — | `spellcheck`, `axe`, `ats`, `secrets`, or `failure` (a workflow's failure notice). Also names the comment's hidden marker |
-| `DATA` | ✅ | — | The checker's JSON output (`ats`: `toJSON(steps.<id>.outputs)`; `failure`: `{workflow, subject, run_url}`). Clean (`[]`, or a passing ATS result) removes the old comment. Empty fails the step, since it means the check step set no output. `failure` is the one kind that accepts empty |
+| `KIND` | ✅ | — | `spellcheck`, `axe`, `lighthouse`, `ats`, `secrets`, or `failure` (a workflow's failure notice). Also names the comment's hidden marker |
+| `DATA` | ✅ | — | The checker's JSON output (`axe`: `AXE_VIOLATIONS`; `lighthouse`: `LIGHTHOUSE_RESULTS`; `ats`: `toJSON(steps.<id>.outputs)`; `failure`: `{workflow, subject, run_url}`). A clean result (such as `[]`) removes the old comment, except for `ats`, which keeps it. Empty fails the step, since it means the check step set no output. `failure` is the one kind that accepts empty |
 | `COMMENT_KEY` | — | — | Slugified and appended to the marker (`KIND` `ats` + key `fullstack` = `ats-fullstack`), so one check run several times on a PR keeps one comment per run |
 | `COMMENT_ON_PR` | — | `true` | `false` turns commenting off |
 | `GH_TOKEN` | — | the job's `GITHUB_TOKEN` | Token that can write PR comments |
@@ -683,8 +869,8 @@ yarn test
 
 ## PR comments from checker actions
 
-`markdown-checks/spellcheck`, `accessibility/axe-check`, and `ats-check` comment on the pull
-request on their own, so the author sees what failed without opening the run log.
+`markdown-checks/spellcheck`, `accessibility/axe-check`, `lighthouse`, and `ats-check` comment on
+the pull request on their own, so the author sees what failed without opening the run log.
 
 - **When:** only when the workflow runs on `pull_request` or `pull_request_target`, and
   `COMMENT_ON_PR` is not `false`.
@@ -693,15 +879,15 @@ request on their own, so the author sees what failed without opening the run log
   include `opened`, `reopened`, and `synchronize`. Avoid path filters that can
   skip a rerun needed to clear a previous result.
 - **What:** spellcheck lists each misspelled word with up to 3 cspell suggestions and a `file:line` link to the line at the PR head commit (plain text when the repo or commit is unknown). axe lists each rule with
-  impact, element count, help link, and the first three selectors, per route. ATS shows the score
+  impact, element count, help link, and the first three selectors, per route. Lighthouse lists every URL's four scores in a table per form factor, once any of them is under its floor. ATS shows the score
   once in its heading, then the breakdown and recommendations. Long lists are cut under GitHub's size limit with a "N more not shown" line.
 - **One comment per check, updated in place.** Each comment starts with a hidden marker, for example
   `<!-- ac-composite-actions:spellcheck -->`, and a later run edits that comment rather than posting
-  another. The spellcheck and axe comments never touch each other. A check that runs more than
+  another. Comments from different checks never touch each other. A check that runs more than
   once on a PR (a matrix over resumes, axe on two sites) sets `COMMENT_KEY` so each run gets its
   own marker, such as `<!-- ac-composite-actions:ats-fullstack -->`. `ats-check` does this by
   itself from the resume filename, and its heading names the file: `ATS check (fullstack.pdf):
-  needs work (88/100)`. Spellcheck and axe take `COMMENT_KEY` but default to one shared comment.
+  needs work (88/100)`. Spellcheck, axe and Lighthouse take `COMMENT_KEY` but default to one shared comment per check.
 - **A clean run removes the old comment** so fixed errors do not linger. ATS always keeps its comment,
   since a passing score is still the result. An empty source-mode diff also clears
   the previous spelling comment. A failed check does not count as a clean result.
@@ -734,7 +920,8 @@ exposes.
 
 The reusable workflows differ: `resume-analysis.yml` keeps its single combined spelling comment and
 turns the spellcheck comment off, and posts only the ATS comment on top. `accessibility-analysis.yml`
-comments through axe-check.
+comments through axe-check, and `lighthouse-analysis.yml`
+comments through lighthouse.
 
 ---
 
@@ -795,22 +982,106 @@ Sends a Discord webhook message. Inputs: `MESSAGE`, `WEBHOOK_URL`, `avatar_url`.
 ### `accessibility-analysis.yml`
 
 Checks out the calling repo, runs [`accessibility/axe-check`](#accessibilityaxe-check), then fails
-the job if any route came back with a violation. See that action's own docs for the
-`RESULTS_PATH`-vs-`BASE_URL`/`ROUTES` split; this workflow forwards all four inputs unchanged.
+the job if any check has a violation. The action's docs explain each input.
 
-It also takes `COMMENT_ON_PR` (default `true`). The violations are posted as a PR comment, so the
-calling job needs `pull-requests: write`. This workflow declares no `permissions:` block of its own,
-because a reusable workflow that asks for more than its caller grants fails at startup. A caller
-without the permission gets a warning and no comment.
+| Input | Default |
+|---|---|
+| `RESULTS_PATH` | `""` |
+| `ROUTES` | `""` |
+| `BASE_URL` | `""` |
+| `TAGS` | `wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa` |
+| `VIEWPORTS` | `""` |
+| `COLOR_SCHEMES` | `light` |
+| `RETRIES` | `1` |
+| `WAIT_FOR` | `""` |
+| `BLOCK_EXTERNAL` | `false` |
+| `COMMENT_KEY` | `""` |
+| `COMMENT_ON_PR` | `true` |
+
+`BLOCK_EXTERNAL` and `COMMENT_ON_PR` are booleans here. The calling job needs
+`pull-requests: write` for the comment. Without it you get a warning and no comment.
 
 ```yaml
 jobs:
   accessibility:
+    permissions:
+      contents: read
+      pull-requests: write
     uses: alcash55/ac-composite-actions/.github/workflows/accessibility-analysis.yml@main
     with:
       BASE_URL: https://staging.example.com
       ROUTES: "/ /about /contact"
 ```
+
+**Set `COMMENT_KEY` when you call this twice on one PR** and the calls differ only in inputs such as
+`ROUTES` or `WAIT_FOR`. Without it the calls share a concurrency group, so one cancels the other,
+and they share one comment. `RETRIES` and `BLOCK_EXTERNAL` are not in the group either.
+
+The group holds `BASE_URL`, `RESULTS_PATH`, `TAGS`, `VIEWPORTS`, `COLOR_SCHEMES` and `COMMENT_KEY`.
+Keep them short, because GitHub rejects a group name of 400 characters or more. If `BASE_URL`
+changes on every push, such as a preview URL, a newer run no longer cancels the older one.
+
+### `lighthouse-analysis.yml`
+
+Checks out the calling repo and runs [`lighthouse`](#lighthouse), which fails the job itself. The
+action's docs explain each input.
+
+| Input | Default |
+|---|---|
+| `BASE_URL` | `""` |
+| `ROUTES` | required |
+| `FORM_FACTORS` | `mobile desktop` |
+| `MIN_PERFORMANCE` | `0.9` |
+| `MIN_ACCESSIBILITY` | `0.9` |
+| `MIN_BEST_PRACTICES` | `0.9` |
+| `MIN_SEO` | `0.9` |
+| `RUNS` | `3` |
+| `AGGREGATION` | `median-run` |
+| `CHROME_FLAGS` | `--no-sandbox --headless=new` |
+| `LHCI_VERSION` | `0.15.1` |
+| `RESULTS_DIR` | `.lighthouseci/results` |
+| `WORKING_DIRECTORY` | `.` |
+| `BUILD_COMMAND` | `""` |
+| `SERVER_COMMAND` | `""` |
+| `SERVER_READY_PATTERN` | `""` |
+| `SERVER_READY_TIMEOUT` | `60000` |
+| `PORT` | `4175` |
+| `UPLOAD_ARTIFACT` | `true` |
+| `ARTIFACT_RETENTION_DAYS` | `7` |
+| `GITHUB_ORG` | `""` |
+| `PR_NUMBER` | `""` |
+| `COMMENT_KEY` | `""` |
+| `COMMENT_ON_PR` | `true` |
+| `FAIL_ON_ASSERTION` | `true` |
+
+`UPLOAD_ARTIFACT`, `COMMENT_ON_PR` and `FAIL_ON_ASSERTION` are booleans here. `GH_TOKEN` is an
+optional secret, not an input. The calling job needs `pull-requests: write` for the comment.
+
+**This workflow cannot set up your toolchain.** You cannot add steps inside its job. If your
+`BUILD_COMMAND` or `SERVER_COMMAND` needs bun or anything else the runner lacks, call the
+[`lighthouse`](#lighthouse) action directly.
+
+```yaml
+jobs:
+  lighthouse:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: alcash55/ac-composite-actions/.github/workflows/lighthouse-analysis.yml@main
+    with:
+      BASE_URL: https://staging.example.com
+      ROUTES: "/ /about /contact"
+```
+
+Running it manually from this repo's Actions tab fails. A manual run passes no inputs, and the
+action stops on the missing `BASE_URL`.
+
+**Set `COMMENT_KEY` when you call this twice on one PR** with the same `BASE_URL` and
+`WORKING_DIRECTORY`, for example to split `ROUTES` or `FORM_FACTORS`. Those three inputs are all
+that separate the concurrency groups, so without it one call cancels the other.
+
+Keep them short, because GitHub rejects a group name of 400 characters or more. If `BASE_URL`
+changes on every push, a newer run no longer cancels the older one.
 
 ---
 
@@ -913,10 +1184,10 @@ out rather than wired in to fail (see the comments in `ci.yml` for which ones an
 ### Bundled `dist/`
 
 `diff`, `ats-check`, `format-message`, `notifications`, `security/betterleaks`,
-`security/bitwarden-secrets`, and the `RESULTS_PATH` branch of `accessibility/axe-check` run from a
+`security/bitwarden-secrets`, `lighthouse`, and `accessibility/axe-check` without `BASE_URL` run from a
 committed `dist/` bundle instead of installing at invocation
 time — [`esbuild`](https://esbuild.github.io/) inlines each action's dependencies into one file, so
-a consumer's job never pays for a network install in its critical path. Each bundled action's
+those runs install nothing. `lighthouse` still installs `playwright` for its browser. Each bundled action's
 `package.json` carries a `build` script (`yarn build`, or for `notifications`, `bun run build`)
 that regenerates `dist/` from source; `ci.yml`'s `build-check` job runs that script on every PR and
 fails if the committed bundle doesn't match a fresh one, so a source change without a rebuild can't
@@ -943,11 +1214,11 @@ Node's own resolver, not a shim.
 
 Two carve-outs, both for concrete reasons rather than left for later:
 
-- **`accessibility/axe-check`'s self-driven mode** (`BASE_URL`/`ROUTES`, no `RESULTS_PATH`) still
+- **`accessibility/axe-check`'s self-driven mode** (`BASE_URL` set) still
   installs and runs from source. It dynamically imports `playwright` and `@axe-core/playwright` to
   drive a real browser, and a JS bundler has nothing useful to do with a browser driver package —
   the build script marks both `--external` so the bundle never tries. `RESULTS_PATH` (the path this
-  action's own docs already recommend) never reaches that import at all, so it bundles cleanly and
+  action's own docs already recommend) on its own never reaches that import at all, so it bundles cleanly and
   needs no install of its own.
 - **`markdown-checks/spellcheck` isn't bundled at all.** It shells out to the `cspell` CLI
   (`spawnSync`, then a check that its summary counted the file) rather than importing it as a library, so `cspell` and its dictionaries stay a real
