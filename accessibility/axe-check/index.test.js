@@ -177,6 +177,63 @@ describe('readConfig', () => {
   });
 });
 
+describe('RESULTS_PATH together with BASE_URL', () => {
+  const FILE = [
+    { route: '/contact', variant: 'contact-errors, phone, dark', violations: [VIOLATION] },
+    { route: '/', violations: [] },
+  ];
+  const NAMES = ['RESULTS_PATH', 'BASE_URL', 'ROUTES', 'GITHUB_WORKSPACE'];
+  let saved;
+
+  beforeEach(() => {
+    saved = NAMES.map((name) => [name, process.env[name]]);
+    process.env.GITHUB_WORKSPACE = tmpDir;
+    process.env.RESULTS_PATH = 'axe-results.json';
+    process.env.BASE_URL = 'https://example.com';
+    process.env.ROUTES = '/';
+  });
+
+  afterEach(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  const writeResults = (entries) => writeFileSync(join(tmpDir, 'axe-results.json'), JSON.stringify(entries));
+
+  it('outputs self-driven entries, then file entries with their variants, without deduping', async () => {
+    writeResults(FILE);
+
+    const entries = await run();
+
+    expect(entries).toEqual([{ route: '/', violations: [] }, ...FILE]);
+    expect(core.setOutput).toHaveBeenCalledWith('AXE_VIOLATIONS', JSON.stringify(entries));
+  });
+
+  it('fails on an empty results file before launching the browser', async () => {
+    writeResults([]);
+
+    await expect(run()).rejects.toThrow('axe-results.json lists no routes');
+    expect(chromium.launch).not.toHaveBeenCalled();
+    expect(core.setOutput).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['BASE_URL', 'ROUTES'],
+    ['ROUTES', 'BASE_URL'],
+  ])('with %s but no %s, checks the file alone and warns', async (present, missing) => {
+    writeResults(FILE);
+    delete process.env[missing];
+
+    await expect(run()).resolves.toEqual(FILE);
+    expect(chromium.launch).not.toHaveBeenCalled();
+    expect(core.warning).toHaveBeenCalledWith(
+      `${present} is set without ${missing}, so only the RESULTS_PATH entries are checked.`
+    );
+  });
+});
+
 describe('loadResultsEntries', () => {
   it('loads a valid results file', () => {
     const filePath = join(tmpDir, 'axe-results.json');

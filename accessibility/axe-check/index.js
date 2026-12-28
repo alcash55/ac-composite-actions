@@ -52,12 +52,11 @@ export function parseColorSchemes(value = "") {
 
 /**
  * Reads and validates every environment variable this action depends on.
- * Exactly one of two sources is required:
+ * At least one of two sources is required, and both may be given:
  *
  * - RESULTS_PATH: a JSON file of axe results a consumer's own e2e job
- *   already produced. No browser is installed for this path.
- * - BASE_URL + ROUTES: the action drives its own browser instead, for a
- *   consumer with no e2e infrastructure of its own.
+ *   already produced. No browser is installed for this source.
+ * - BASE_URL + ROUTES: the action drives its own browser.
  *
  * A missing pair of inputs throws rather than silently doing nothing — the
  * whole point of this action is to fail loudly when it cannot check
@@ -452,14 +451,25 @@ export async function run() {
   const config = readConfig();
   const workspace = process.env.GITHUB_WORKSPACE ?? process.cwd();
 
-  const entries = config.resultsPath
-    ? loadResultsEntries(join(workspace, config.resultsPath))
-    : await runAxeSelfDriven(config.baseUrl, config.routes, config.tags, config);
+  // The file is read first, so a bad one fails before a browser starts.
+  const handedOver = config.resultsPath ? loadResultsEntries(join(workspace, config.resultsPath)) : [];
 
-  // An empty results file used to pass as a clean run that checked nothing.
-  if (entries.length === 0) {
+  // An empty results file used to pass as a clean run that checked nothing. It
+  // fails with self-driven routes too: the checks that should have written it
+  // did not run, and a clean scan of other routes would hide that.
+  if (config.resultsPath && handedOver.length === 0) {
     throw new Error(`${config.resultsPath} lists no routes, so nothing was checked.`);
   }
+
+  let selfDriven = [];
+  if (config.baseUrl && config.routes.length) {
+    selfDriven = await runAxeSelfDriven(config.baseUrl, config.routes, config.tags, config);
+  } else if (config.baseUrl || config.routes.length) {
+    const [present, missing] = config.baseUrl ? ["BASE_URL", "ROUTES"] : ["ROUTES", "BASE_URL"];
+    core.warning(`${present} is set without ${missing}, so only the RESULTS_PATH entries are checked.`);
+  }
+
+  const entries = [...selfDriven, ...handedOver];
 
   for (const entry of entries) {
     if (entry.violations.length === 0) {
