@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'fs';
+import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { parse } from 'yaml';
@@ -138,6 +138,33 @@ describe('readConfig RESULTS_DIR safety', () => {
 
   it.each(['.lighthouseci/results', 'out/lh', '/work/repo/out'])('accepts %j', (value) => {
     expect(dir(value)).not.toThrow();
+  });
+
+  it('accepts a folder whose name only starts with two dots', () => {
+    expect(dir('..foo')).not.toThrow();
+  });
+
+  const linked = () => {
+    const root = mkdtempSync(join(tmpdir(), 'lh-link-'));
+    const ws = join(root, 'ws');
+    mkdirSync(join(ws, 'real'), { recursive: true });
+    mkdirSync(join(root, 'outside'));
+    symlinkSync(join(root, 'outside'), join(ws, 'out'));
+    symlinkSync(join(root, 'gone'), join(ws, 'dangling'));
+    symlinkSync(join(ws, 'real'), join(ws, 'in'));
+    symlinkSync(ws, join(root, 'ws-link'));
+    return { root, ws };
+  };
+
+  it.each(['out', 'out/lh', 'out/a/b', 'dangling', 'dangling/lh'])('rejects %j, a symlink leading outside', (RESULTS_DIR) => {
+    const { ws } = linked();
+    expect(() => readConfig({ ...BASE, GITHUB_WORKSPACE: ws, RESULTS_DIR })).toThrow(/RESULTS_DIR/);
+  });
+
+  it('accepts a symlink that stays inside, and a workspace reached through one', () => {
+    const { root, ws } = linked();
+    expect(() => readConfig({ ...BASE, GITHUB_WORKSPACE: ws, RESULTS_DIR: 'in/lh' })).not.toThrow();
+    expect(() => readConfig({ ...BASE, GITHUB_WORKSPACE: join(root, 'ws-link'), RESULTS_DIR: 'real/lh' })).not.toThrow();
   });
 
   it('runAudits never deletes outside the workspace: run() fails before lhci for ".."', async () => {

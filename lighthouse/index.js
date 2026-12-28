@@ -1,7 +1,7 @@
 import { spawn } from "child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { isAbsolute, join, relative, resolve } from "path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { pathToFileURL } from "node:url";
 import * as core from "@actions/core";
 
@@ -24,6 +24,25 @@ function parseFloor(env, name) {
     throw new Error(`${name} must be a number from 0 to 1, got "${raw}"`);
   }
   return value;
+}
+
+/**
+ * realpath for a path that may not exist yet: resolves the nearest existing
+ * parent and re-appends the rest. A dangling symlink throws.
+ */
+function realPath(path) {
+  try {
+    lstatSync(path);
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
+  try {
+    return realpathSync(path);
+  } catch (e) {
+    throw new Error(`RESULTS_DIR goes through "${path}", a symlink that cannot be resolved: ${e.message}`);
+  }
 }
 
 /**
@@ -96,8 +115,9 @@ export function readConfig(env = process.env) {
   const workspace = env.GITHUB_WORKSPACE ?? process.cwd();
   const resultsDir = env.RESULTS_DIR === undefined ? ".lighthouseci/results" : env.RESULTS_DIR.trim();
   const resolvedResults = resolve(workspace, resultsDir);
-  const inside = relative(workspace, resolvedResults);
-  if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) {
+  // Compare real paths: a symlink inside the checkout can lead the delete outside it.
+  const inside = relative(realPath(workspace), realPath(resolvedResults));
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
     throw new Error(
       `RESULTS_DIR must be a folder inside the workspace, got "${resultsDir}" which resolves to ${resolvedResults} (workspace ${resolve(workspace)})`,
     );
