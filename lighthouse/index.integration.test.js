@@ -6,8 +6,10 @@
 // ci.yml installs Chromium for this action's test job, so this runs there too.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'http';
-import { execFileSync } from 'child_process';
-import { mkdtempSync, readdirSync, readFileSync } from 'fs';
+import { execFileSync, spawnSync } from 'child_process';
+import { connect } from 'net';
+import { parse } from 'yaml';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -86,5 +88,86 @@ describe('lighthouse action (real lhci)', () => {
 
     // Only the results dir may appear in the caller's checkout.
     expect(readdirSync(workspace).filter((f) => f !== '.git')).toEqual(['results']);
+  }, 300000);
+});
+
+// A tiny project the action builds and serves itself.
+const BUILD = `require('fs').mkdirSync('dist', { recursive: true });
+require('fs').writeFileSync('dist/index.html', ${JSON.stringify(GOOD_PAGE)});`;
+const SERVER = `const { readFileSync } = require('fs');
+require('http').createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': req.url === '/robots.txt' ? 'text/plain' : 'text/html' });
+  res.end(req.url === '/robots.txt' ? 'User-agent: *\\nAllow: /\\n' : readFileSync('dist/index.html'));
+}).listen(process.argv[2], '127.0.0.1', () => { if (process.argv[3] !== 'quiet') console.log('Local: up'); });`;
+
+const listening = (port) =>
+  new Promise((done) => {
+    const socket = connect(port, '127.0.0.1');
+    socket.on('connect', () => { socket.destroy(); done(true); });
+    socket.on('error', () => done(false));
+  });
+
+describe('lighthouse action builds and serves the site (real lhci)', () => {
+  const PORT = 41750;
+  const buildStep = parse(readFileSync(new URL('./action.yml', import.meta.url), 'utf-8')).runs.steps.find(
+    (s) => s.name === 'Build the site',
+  );
+
+  const project = () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'lh-serve-'));
+    mkdirSync(join(workspace, 'site'));
+    writeFileSync(join(workspace, 'site', 'build.js'), BUILD);
+    writeFileSync(join(workspace, 'site', 'server.js'), SERVER);
+    const built = spawnSync('bash', ['-eo', 'pipefail', '-c', buildStep.run], {
+      cwd: workspace,
+      env: { PATH: process.env.PATH, WORKING_DIRECTORY: 'site', BUILD_COMMAND: 'node build.js' },
+    });
+    expect(built.status).toBe(0);
+    return workspace;
+  };
+
+  const audit = async (workspace, overrides = {}) => {
+    vi.clearAllMocks();
+    await run({
+      ROUTES: '/',
+      RUNS: '1',
+      FORM_FACTORS: 'mobile desktop',
+      MIN_PERFORMANCE: '0',
+      WORKING_DIRECTORY: 'site',
+      // `sleep` keeps a second process under the shell, so the kill has a tree to take down.
+      SERVER_COMMAND: `{ sleep 600 & node server.js ${PORT}; }`,
+      SERVER_READY_PATTERN: 'Local',
+      PORT: String(PORT),
+      RESULTS_DIR: 'results',
+      GITHUB_WORKSPACE: workspace,
+      ...overrides,
+    }, {});
+    return Object.fromEntries(core.setOutput.mock.calls);
+  };
+
+  it('serves on PORT for both form factors and leaves nothing listening after a passing run', async () => {
+    const outputs = await audit(project());
+    expect(core.setFailed).not.toHaveBeenCalled();
+    expect(JSON.parse(outputs.LIGHTHOUSE_RESULTS).map((r) => r.url)).toEqual(Array(2).fill(`http://127.0.0.1:${PORT}/`));
+    expect(await listening(PORT)).toBe(false);
+  }, 300000);
+
+  it('leaves nothing listening after a run that misses a floor', async () => {
+    // A floor of 1 on a page with no <main> landmark or description cannot pass.
+    const workspace = project();
+    writeFileSync(join(workspace, 'site', 'dist', 'index.html'), BAD_PAGE);
+    const outputs = await audit(workspace, { MIN_SEO: '1' });
+    expect(outputs.ASSERTION_FAILURES).toMatch(/seo/);
+    expect(await listening(PORT)).toBe(false);
+  }, 300000);
+
+  it('fails after the timeout, naming the pattern, with no reports and no server left', async () => {
+    const workspace = project();
+    const started = Date.now();
+    await audit(workspace, { SERVER_COMMAND: `node server.js ${PORT} quiet`, SERVER_READY_TIMEOUT: '3000' });
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/SERVER_READY_PATTERN "Local" within 3000 ms/));
+    expect(Date.now() - started).toBeLessThan(30000);
+    expect(existsSync(join(workspace, 'results', 'mobile', 'manifest.json'))).toBe(false);
+    expect(await listening(PORT)).toBe(false);
   }, 300000);
 });

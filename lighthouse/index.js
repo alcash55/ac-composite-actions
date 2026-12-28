@@ -34,8 +34,28 @@ export function readConfig(env = process.env) {
   // Whitespace-only counts as unset for every optional string input.
   const text = (name, fallback) => (env[name] ?? "").trim() || fallback;
 
-  const baseUrl = (env.BASE_URL ?? "").trim();
-  if (!baseUrl) throw new Error("BASE_URL is required, the URL of the running site");
+  const serverCommand = text("SERVER_COMMAND", "");
+  const integer = (name, fallback, max) => {
+    const raw = text(name, fallback);
+    if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > max) {
+      throw new Error(`${name} must be a whole number from 1 to ${max}, got "${raw}"`);
+    }
+    return Number(raw);
+  };
+  const port = integer("PORT", "4175", 65535);
+  // 2147483647 is the longest delay setTimeout takes; a longer one fires at once.
+  const serverReadyTimeout = integer("SERVER_READY_TIMEOUT", "60000", 2147483647);
+  const serverReadyPattern = text("SERVER_READY_PATTERN", "");
+  try {
+    new RegExp(serverReadyPattern);
+  } catch (e) {
+    throw new Error(`SERVER_READY_PATTERN must be a regular expression, got "${serverReadyPattern}": ${e.message}`);
+  }
+
+  const baseUrl = serverCommand ? `http://127.0.0.1:${port}` : text("BASE_URL", "");
+  if (!baseUrl) {
+    throw new Error("BASE_URL is required when SERVER_COMMAND is empty: set SERVER_COMMAND to start the site, or BASE_URL to a running one");
+  }
   // "localhost:4173" parses as a URL with protocol "localhost:", so check the protocol too.
   let protocol;
   try {
@@ -85,6 +105,11 @@ export function readConfig(env = process.env) {
 
   return {
     baseUrl,
+    serverCommand,
+    // lhci runs from a scratch directory, so the server's directory must be absolute.
+    serverDir: resolve(workspace, text("WORKING_DIRECTORY", ".")),
+    serverReadyPattern,
+    serverReadyTimeout,
     routes,
     formFactors,
     runs: Number(runsRaw),
@@ -96,18 +121,27 @@ export function readConfig(env = process.env) {
   };
 }
 
+const shellQuote = (value) => `'${value.replaceAll("'", `'\\''`)}'`;
+
 /** The lighthouserc for one form factor. Every form factor gets the same assertions. */
 export function buildLhciConfig(config, formFactor, outputDir) {
   const settings = { onlyCategories: CATEGORIES, chromeFlags: config.chromeFlags };
   if (formFactor === "desktop") settings.preset = "desktop";
 
+  const collect = {
+    url: config.routes.map((route) => new URL(route, config.baseUrl).toString()),
+    numberOfRuns: config.runs,
+    settings,
+  };
+  if (config.serverCommand) {
+    collect.startServerCommand = `cd ${shellQuote(config.serverDir)} && ${config.serverCommand}`;
+    collect.startServerReadyTimeout = config.serverReadyTimeout;
+    if (config.serverReadyPattern) collect.startServerReadyPattern = config.serverReadyPattern;
+  }
+
   return {
     ci: {
-      collect: {
-        url: config.routes.map((route) => new URL(route, config.baseUrl).toString()),
-        numberOfRuns: config.runs,
-        settings,
-      },
+      collect,
       assert: {
         assertions: Object.fromEntries(
           CATEGORIES.map((c) => [
@@ -193,18 +227,45 @@ export function readManifestScores(outputDir, aggregation = "median-run") {
   });
 }
 
-function lhciRunner({ lhciVersion, chromePath }) {
+// lhci 0.15.1 prints this and audits anyway when the ready pattern never shows.
+const NOT_READY = "Timed out waiting for the server to start listening";
+
+function lhciRunner({ lhciVersion, chromePath, serverCommand }) {
   // Async, not spawnSync: a blocked event loop would also block a fixture
   // server living in the same process (the integration test), and hang lhci.
   return ({ configPath, cwd }) =>
     new Promise((done) => {
       const child = spawn("npx", ["--yes", `@lhci/cli@${lhciVersion}`, "autorun", `--config=${configPath}`], {
         cwd,
-        stdio: "inherit",
+        stdio: ["inherit", serverCommand ? "pipe" : "inherit", "inherit"],
+        // Its own process group, so one kill takes lhci, Chrome and the server.
+        detached: Boolean(serverCommand),
         env: { ...process.env, CHROME_PATH: chromePath },
       });
+      const killGroup = () => {
+        if (!serverCommand || !child.pid) return;
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch (e) {
+          if (e.code !== "ESRCH") throw e; // ESRCH: everything already exited.
+        }
+      };
+
+      let tail = "";
+      let serverNotReady = false;
+      child.stdout?.on("data", (chunk) => {
+        process.stdout.write(chunk);
+        tail = (tail + chunk).slice(-1000);
+        if (!serverNotReady && tail.includes(NOT_READY)) {
+          serverNotReady = true;
+          // Long enough for lhci to print the server's output first.
+          setTimeout(killGroup, 500);
+        }
+      });
       child.on("error", (error) => done({ status: null, error }));
-      child.on("close", (status) => done({ status }));
+      // "exit", then kill, then "close": a leftover server holding the pipe would delay "close".
+      child.on("exit", killGroup);
+      child.on("close", (status) => done({ status, serverNotReady }));
     });
 }
 
@@ -227,6 +288,13 @@ export async function runAudits(config, lhci, workspace = process.cwd()) {
       writeFileSync(configPath, JSON.stringify(buildLhciConfig(config, formFactor, outputDir)));
 
       const result = await lhci({ configPath, cwd: scratch, formFactor, outputDir });
+      if (result?.serverNotReady) {
+        // The next form factor would only wait out the same timeout.
+        errors.push(
+          `the server never printed a line matching SERVER_READY_PATTERN "${config.serverReadyPattern || "listen|ready"}" within ${config.serverReadyTimeout} ms`,
+        );
+        break;
+      }
       const scored = readManifestScores(outputDir, config.aggregation);
       const status = result?.status ?? "unknown";
 
@@ -268,12 +336,24 @@ async function playwrightChromePath() {
   return chromium.executablePath();
 }
 
+/** Rejects bad inputs before the build and the Chromium download spend minutes. */
+export function validate(env = process.env) {
+  try {
+    readConfig(env);
+  } catch (e) {
+    core.setFailed(`Lighthouse action failed: ${e.message}`);
+  }
+}
+
 export async function run(env = process.env, deps = {}) {
   const workspace = env.GITHUB_WORKSPACE ?? process.cwd();
   let config;
 
   try {
     config = readConfig(env);
+    if (config.serverCommand && (env.BASE_URL ?? "").trim()) {
+      core.info("SERVER_COMMAND is set, so BASE_URL is ignored");
+    }
     const lhci = deps.lhci ?? lhciRunner({ ...config, chromePath: deps.chromePath ?? (await playwrightChromePath()) });
     const { entries, errors } = await runAudits(config, lhci, workspace);
     const failures = failureMessage(entries);
@@ -300,5 +380,6 @@ export async function run(env = process.env, deps = {}) {
 // Run only as the entry point, so tests can import helpers. Checking NODE_ENV
 // instead would make the action a silent no-op in jobs that set NODE_ENV=test.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await run();
+  if (process.argv.includes("--validate")) validate();
+  else await run();
 }
