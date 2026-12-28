@@ -3,7 +3,7 @@
 // what lhci actually writes, not what a mock assumes. Needs npm access for
 // `npx @lhci/cli` and a Playwright Chromium (`npx playwright install chromium`).
 //
-// Skipped in CI: ci.yml installs no browser for the test job.
+// ci.yml installs Chromium for this action's test job, so this runs there too.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'http';
 import { execFileSync } from 'child_process';
@@ -30,7 +30,7 @@ const GOOD_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>fixture</title><meta name="description" content="A fixture page for the lighthouse action tests."></head>
 <body><main><h1>fixture</h1></main></body></html>`;
 
-describe.skipIf(process.env.CI)('lighthouse action (real lhci)', () => {
+describe('lighthouse action (real lhci)', () => {
   let server;
   let baseUrl;
 

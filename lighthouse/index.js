@@ -2,6 +2,7 @@ import { spawn } from "child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { isAbsolute, join, relative, resolve } from "path";
+import { pathToFileURL } from "node:url";
 import * as core from "@actions/core";
 
 // Fixed on purpose: not an input, so PWA or a future category never joins a run.
@@ -296,7 +297,8 @@ export async function run(env = process.env, deps = {}) {
   }
 }
 
-// Importing this module for tests must not launch a browser.
-if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead would make the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await run();
 }
