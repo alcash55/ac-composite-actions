@@ -34,11 +34,11 @@ describe('action.yml Chromium cache', () => {
     expect(steps[at('install_browser')].run).toContain('playwright install --with-deps chromium');
   });
 
-  it('keys the browser folder on the runner OS and the Playwright version', () => {
+  it('keys the browser folder on the runner OS, CPU architecture and Playwright version', () => {
     expect(cache.uses).toMatch(/^actions\/cache@[0-9a-f]{40}$/);
     expect(cache.with).toEqual({
       path: '~/.cache/ms-playwright',
-      key: 'playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.VERSION }}',
+      key: 'playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.VERSION }}',
     });
   });
 

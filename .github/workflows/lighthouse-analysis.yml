@@ -127,7 +127,9 @@ on:
       COMMENT_KEY:
         description: >
           Tells apart several runs on one PR. Appended to the `lighthouse` comment
-          marker and to the artifact name, so each run keeps its own.
+          marker and to the artifact name, so each run keeps its own. Also part of
+          the concurrency group: set it when two calls on one PR share BASE_URL
+          and WORKING_DIRECTORY, or the later one cancels the earlier.
         required: false
         type: string
         default: ""

@@ -319,18 +319,23 @@ function lhciRunner({ lhciVersion, chromePath, serverCommand }) {
 
       let tail = "";
       let serverNotReady = false;
+      let killTimer;
       child.stdout?.on("data", (chunk) => {
         process.stdout.write(chunk);
         tail = (tail + chunk).slice(-1000);
         if (!serverNotReady && tail.includes(NOT_READY)) {
           serverNotReady = true;
           // Long enough for lhci to print the server's output first.
-          setTimeout(killAll, 500);
+          killTimer = setTimeout(killAll, 500);
         }
       });
       child.on("error", (error) => done({ status: null, error }));
       // "exit", then kill, then "close": a leftover server holding the pipe would delay "close".
-      child.on("exit", killAll);
+      child.on("exit", () => {
+        // Once lhci is gone its pid can be reused, so a late kill is unsafe.
+        clearTimeout(killTimer);
+        killAll();
+      });
       child.on("close", (status) => done({ status, serverNotReady }));
     });
 }

@@ -725,7 +725,7 @@ including the passing rows. A later run updates it, and a clean run removes it. 
 ### Browser and cache
 
 The action uses Playwright's Chromium, from the version in its own lockfile. It caches the browser
-under `playwright-chromium-<os>-<playwright version>`. The OS libraries still install on every run.
+under `playwright-chromium-<os>-<arch>-<playwright version>`. The OS libraries still install on every run.
 
 ### Example usage
 
