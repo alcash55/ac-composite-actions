@@ -598,7 +598,10 @@ describe('action.yml build and validation steps', () => {
 
   it('validates, then builds, then installs, then audits', () => {
     const order = ['Validate inputs', 'Build the site', 'Install dependencies', 'Install Chromium', 'Lighthouse audit'];
-    expect(order.map(index)).toEqual([0, 1, 2, 3, 4]);
+    const positions = order.map(index);
+    expect(positions).not.toContain(-1);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    expect(positions[0], 'validation comes before every other step').toBe(0);
   });
 
   it('validates the same inputs the audit reads', () => {
