@@ -11,6 +11,7 @@
  */
 
 import * as core from '@actions/core';
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 /**
@@ -18,6 +19,12 @@ import { pathToFileURL } from 'node:url';
  * format-message, leaving room for the marker and the truncation notice.
  */
 export const MAX_BODY_LENGTH = 60000;
+
+/**
+ * The body reaches upsert-comment in an env var, which Linux caps at 128 KiB.
+ * 60,000 non-ASCII characters can be three times that many bytes.
+ */
+const MAX_BODY_BYTES = 120_000;
 
 /** Room kept free for the "N more not shown" notice joinWithinLimit appends. */
 const NOTICE_RESERVE = 200;
@@ -97,20 +104,24 @@ export function safeUrl(value) {
 export function joinWithinLimit(header, blocks, noun, limit = MAX_BODY_LENGTH) {
   const lines = [...header];
   let length = lines.join('\n').length;
+  let bytes = Buffer.byteLength(lines.join('\n'));
   let shown = 0;
 
   for (const block of blocks) {
     // Reserve room for the notice so appending it cannot push us over.
-    if (length + block.length + NOTICE_RESERVE > limit) {
+    const size = Buffer.byteLength(block);
+    if (length + block.length + NOTICE_RESERVE > limit || bytes + size + NOTICE_RESERVE > MAX_BODY_BYTES) {
       break;
     }
     lines.push(block);
     length += block.length + 1;
+    bytes += size + 1;
     shown += 1;
   }
 
   if (shown < blocks.length) {
-    lines.push(`_${blocks.length - shown} more ${noun} not shown. See the workflow run log for the full list._`);
+    // Blank line first: right after a table row or list item, GFM would absorb the notice into it.
+    lines.push('', `_${blocks.length - shown} more ${noun} not shown. See the workflow run log for the full list._`);
   }
 
   return lines.join('\n');
@@ -255,7 +266,7 @@ export function formatSpellcheck(data, context = {}) {
 }
 
 /**
- * @param {unknown} data - AXE_VIOLATIONS: array of { route, violations }
+ * @param {unknown} data - AXE_VIOLATIONS: array of { route, violations, variant? }
  * @returns {string} markdown, '' when no route has a violation
  */
 export function formatAxe(data) {
@@ -292,13 +303,79 @@ export function formatAxe(data) {
       return [head, ...selectors].join('\n');
     });
 
-    return `### ${codeSpan(entry.route)}\n\n${items.join('\n')}\n`;
+    const variant = entry.variant ? ` (${codeSpan(entry.variant)})` : '';
+    return `### ${codeSpan(entry.route)}${variant}\n\n${items.join('\n')}\n`;
   });
 
+  // With variants one route has several entries, so counting them as routes overstates it.
+  const noun = routes.some((entry) => entry.variant) ? 'check(s)' : 'route(s)';
+
   return joinWithinLimit(
-    ['## Accessibility violations', '', `axe found ${total} violation(s) on ${routes.length} route(s).`, ''],
+    ['## Accessibility violations', '', `axe found ${total} violation(s) on ${routes.length} ${noun}.`, ''],
     blocks,
-    'route(s)'
+    noun
+  );
+}
+
+const LIGHTHOUSE_CATEGORIES = ['performance', 'accessibility', 'best-practices', 'seo'];
+
+function lighthouseScore(value) {
+  // Display only. Four places hides float noise (0.15000000000000002) but keeps
+  // 0.896 distinct from a 0.9 floor, so a near miss never reads as a tie.
+  return Number.isFinite(value) ? String(Number(value.toFixed(4))) : '-';
+}
+
+/**
+ * @param {unknown} data - LIGHTHOUSE_RESULTS: array of { url, formFactor, scores, floors, passed }
+ * @returns {string} markdown, '' when nothing ran or every entry passed
+ */
+export function formatLighthouse(data) {
+  // `passed` comes from the producer, but a null score or a score under its
+  // floor fails the row whatever it says.
+  const entries = (Array.isArray(data) ? data : [])
+    .filter((entry) => entry && typeof entry === 'object')
+    .map((entry) => {
+      const scores = entry.scores ?? {};
+      const floors = entry.floors ?? {};
+      const failures = [...new Set([...LIGHTHOUSE_CATEGORIES, ...Object.keys(floors)])]
+        .filter((category) => !Number.isFinite(scores[category]) || scores[category] < floors[category])
+        .map((category) => `${escapeText(category, 40)} ${lighthouseScore(scores[category])}, floor ${lighthouseScore(floors[category])}`);
+      return { entry, scores, failures, failed: entry.passed !== true || failures.length > 0 };
+    });
+
+  if (!entries.some(({ failed }) => failed)) {
+    return '';
+  }
+
+  const byFactor = new Map();
+  for (const item of entries) {
+    const factor = cleanText(item.entry.formFactor, 30) || 'unknown';
+    byFactor.set(factor, [...(byFactor.get(factor) ?? []), item]);
+  }
+
+  // One block per row, so joinWithinLimit can only drop whole rows. The first
+  // row of a section carries the heading and table head; dropping is in order,
+  // so a section never appears without its head.
+  const blocks = [];
+  for (const [factor, rows] of byFactor) {
+    const title = escapeText(factor.charAt(0).toUpperCase() + factor.slice(1), 30);
+    const head = `\n### ${title}\n\n| URL | Performance | Accessibility | Best practices | SEO | Result |\n|---|---|---|---|---|---|\n`;
+
+    rows.forEach(({ entry, scores, failures, failed }, index) => {
+      const result = failed ? `fail: ${failures.join('; ') || 'below floor'}` : 'pass';
+      // A pipe inside a code span still ends a table cell. Encoding it avoids
+      // backslash escapes, which misparse when the URL already has a backslash.
+      const url = codeSpan(entry.url).replace(/\|/g, '%7C');
+      const cells = LIGHTHOUSE_CATEGORIES.map((category) => lighthouseScore(scores[category]));
+      blocks.push(`${index === 0 ? head : ''}| ${[url, ...cells, result].join(' | ')} |`);
+    });
+  }
+
+  const failed = entries.filter((item) => item.failed).length;
+  return joinWithinLimit(
+    ['## Lighthouse', '', `${failed} of ${entries.length} run(s) fell below a score floor.`],
+    blocks,
+    'URL(s)'
   );
 }
 
@@ -387,6 +464,7 @@ const FORMATTERS = {
   ats: formatAts,
   failure: formatFailure,
   secrets: formatSecrets,
+  lighthouse: formatLighthouse,
 };
 
 export const KINDS = Object.keys(FORMATTERS);
@@ -417,8 +495,22 @@ export function formatComment(kind, rawData, context = {}) {
   return formatter(parseJson(rawData, kind), context);
 }
 
+function readData(path) {
+  let data;
+  try {
+    data = readFileSync(path, 'utf-8');
+  } catch (error) {
+    throw new Error(`DATA_PATH ${path} could not be read: ${error.message}`);
+  }
+  if (!data.trim()) {
+    throw new Error(`DATA_PATH ${path} is empty.`);
+  }
+  return data;
+}
+
 export function run(env = process.env) {
-  const body = formatComment(env.KIND, env.DATA, { repo: env.REPO, sha: env.SHA });
+  const data = env.DATA_PATH ? readData(env.DATA_PATH) : env.DATA;
+  const body = formatComment(env.KIND, data, { repo: env.REPO, sha: env.SHA });
   core.setOutput('BODY', body);
   return body;
 }

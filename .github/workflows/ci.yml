@@ -3,7 +3,7 @@ name: CI
 # Runs every action directory's own test suite on every PR. Nothing here should ever
 # call GitHub Actions locally or hit service APIs. The Betterleaks integration
 # fixtures use a checksum-verified release download, with credential validation off.
-# The axe-check job installs Chromium and scans a page it serves on localhost.
+# The axe-check and lighthouse jobs install Chromium and scan a page they serve on localhost.
 on:
   pull_request:
 
@@ -34,6 +34,7 @@ jobs:
           - { dir: security/bitwarden-secrets, pm: yarn }
           - { dir: markdown-checks/spellcheck, pm: yarn }
           - { dir: accessibility/axe-check, pm: yarn }
+          - { dir: lighthouse, pm: yarn }
           - { dir: format-message, pm: yarn }
           - { dir: notifications, pm: bun }
           - { dir: ats-check, pm: yarn }
@@ -72,11 +73,11 @@ jobs:
           appendFileSync(process.env.GITHUB_ENV, `BETTERLEAKS_TEST_BINARY=${binary}\n`);
           JS
 
-      # The axe-check integration test drives a real Chromium against a
-      # fixture page it serves on localhost.
-      - name: Install Chromium for axe-check
-        if: matrix.dir == 'accessibility/axe-check'
-        working-directory: accessibility/axe-check
+      # The axe-check and lighthouse integration tests drive a real Chromium
+      # against a fixture page they serve on localhost.
+      - name: Install Chromium for the browser actions
+        if: matrix.dir == 'accessibility/axe-check' || matrix.dir == 'lighthouse'
+        working-directory: ${{ matrix.dir }}
         run: npx playwright install --with-deps chromium
 
       - name: Run tests
@@ -108,6 +109,7 @@ jobs:
           - { dir: ats-check, pm: yarn }
           - { dir: format-message, pm: yarn }
           - { dir: accessibility/axe-check, pm: yarn }
+          - { dir: lighthouse, pm: yarn }
           - { dir: notifications, pm: bun }
 
     steps:

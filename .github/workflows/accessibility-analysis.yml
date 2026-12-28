@@ -5,12 +5,11 @@ on:
       RESULTS_PATH:
         description: >
           Path (relative to the checkout) to a JSON file of axe results a
-          consumer's own e2e job already computed — see
-          accessibility/axe-check's own inputs for the exact shape. When
-          set, this workflow skips owning a browser entirely. Preferred for
-          a consumer that already runs @axe-core/playwright under its own
-          Playwright suite; BASE_URL/ROUTES is for a consumer with no e2e
-          infrastructure of its own.
+          consumer's own e2e job already computed, see
+          accessibility/axe-check's own inputs for the exact shape. On its
+          own it installs nothing and starts no browser. Set it together
+          with BASE_URL and ROUTES to merge these entries after the
+          self-driven ones. An empty file fails the job.
         required: false
         type: string
         default: ""
@@ -22,9 +21,9 @@ on:
       BASE_URL:
         description: >
           Base URL of a running, reachable site, for self-driven mode when
-          this workflow should drive its own browser. Ignored when
-          RESULTS_PATH is set. Must be reachable from this workflow's own
-          runner — a preview server booted inside a different job is not.
+          this workflow should drive its own browser, with or without
+          RESULTS_PATH. Must be reachable from this workflow's own runner.
+          A preview server booted inside a different job is not.
         required: false
         type: string
         default: ""
@@ -32,7 +31,44 @@ on:
         description: Comma delimited axe rule tags for self-driven mode
         required: false
         type: string
-        default: "wcag2a,wcag2aa"
+        default: "wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa"
+      VIEWPORTS:
+        description: >
+          Space delimited name=WIDTHxHEIGHT pairs for self-driven mode. Empty
+          keeps 1280x720.
+        required: false
+        type: string
+        default: ""
+      COLOR_SCHEMES:
+        description: "Space delimited color schemes for self-driven mode: light, dark, no-preference"
+        required: false
+        type: string
+        default: "light"
+      RETRIES:
+        description: Extra attempts for a self-driven check that errored. Violations are never retried.
+        required: false
+        type: string
+        default: "1"
+      WAIT_FOR:
+        description: >
+          JavaScript expression the page must make truthy before each
+          self-driven scan. It runs in the page.
+        required: false
+        type: string
+        default: ""
+      BLOCK_EXTERNAL:
+        description: Abort requests to origins other than BASE_URL's in self-driven mode
+        required: false
+        type: boolean
+        default: false
+      COMMENT_KEY:
+        description: >
+          Set a short, distinct value when you call this workflow more than
+          once on one pull request. Each call then keeps its own PR comment
+          and its own concurrency group, so one does not cancel the other.
+        required: false
+        type: string
+        default: ""
       COMMENT_ON_PR:
         description: >
           Post the violations as a PR comment, updated in place on later runs
@@ -53,15 +89,17 @@ on:
 # name itself. This workflow has no WORKING_DIRECTORY input, so issue #50's
 # per-workspace collision does not apply here.
 #
-# A caller can still call this twice for one PR against different sites,
-# result files or rule tags, so BASE_URL, RESULTS_PATH and TAGS are in the key
-# (issue #77). A newer run of the same call passes the same values and still
-# replaces the older one. A caller whose BASE_URL changes on every push (a
-# per-commit preview URL) loses that: the older run finishes.
+# A caller can call this twice for one PR, so every input that tells two calls
+# apart and stays short is in the key: BASE_URL, RESULTS_PATH and TAGS (issue
+# #77), VIEWPORTS, COLOR_SCHEMES and COMMENT_KEY. A newer run of the same call
+# passes the same values and still replaces the older one. A caller whose
+# BASE_URL changes on every push (a per-commit preview URL) loses that: the
+# older run finishes.
 #
-# ROUTES stays out. GitHub rejects a group name of 400 characters or more and
-# the whole call fails, which a long route list reaches. Two calls that differ
-# only in ROUTES therefore still share a group.
+# ROUTES and WAIT_FOR stay out. They have no useful length limit, GitHub
+# rejects a group name of 400 characters or more and the whole call fails, and
+# expressions cannot hash or cut a string. Two calls that differ only in one of
+# them need different COMMENT_KEY values.
 #
 # Parts are joined with `|` and each goes through toJSON, which quotes it and
 # escapes any quote or backslash inside it. A bare `-` join let parts shift
@@ -71,7 +109,7 @@ on:
 # shift into. Under workflow_dispatch the inputs are unset, so those parts are
 # `null`.
 concurrency:
-  group: ${{ format('accessibility-analysis-{0}|{1}|{2}|{3}|{4}', toJSON(github.workflow), toJSON(inputs.BASE_URL), toJSON(inputs.RESULTS_PATH), toJSON(inputs.TAGS), github.event.pull_request.number || github.ref) }}
+  group: ${{ format('accessibility-analysis-{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}', toJSON(github.workflow), toJSON(inputs.BASE_URL), toJSON(inputs.RESULTS_PATH), toJSON(inputs.TAGS), toJSON(inputs.VIEWPORTS), toJSON(inputs.COLOR_SCHEMES), toJSON(inputs.COMMENT_KEY), github.event.pull_request.number || github.ref) }}
   cancel-in-progress: true
 
 # No `permissions:` block on purpose. The axe-check step comments on the PR,
@@ -88,6 +126,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: ♿ Axe Accessibility Check
         id: axe_check
@@ -97,6 +137,12 @@ jobs:
           ROUTES: ${{ inputs.ROUTES }}
           BASE_URL: ${{ inputs.BASE_URL }}
           TAGS: ${{ inputs.TAGS }}
+          VIEWPORTS: ${{ inputs.VIEWPORTS }}
+          COLOR_SCHEMES: ${{ inputs.COLOR_SCHEMES }}
+          RETRIES: ${{ inputs.RETRIES }}
+          WAIT_FOR: ${{ inputs.WAIT_FOR }}
+          BLOCK_EXTERNAL: ${{ inputs.BLOCK_EXTERNAL }}
+          COMMENT_KEY: ${{ inputs.COMMENT_KEY }}
           COMMENT_ON_PR: ${{ inputs.COMMENT_ON_PR }}
 
       # axe-check reports rather than fails (see its own AXE_VIOLATIONS
@@ -106,18 +152,19 @@ jobs:
       # CI check for a repo with no accessibility gate of its own, so it
       # gates here: a violation fails the job, the same way axe violations
       # already fail Portfolio's own accessibility.spec.ts assertions.
+      # The results are read from a file: one env var holds at most 128 KiB.
       - name: Fail on any axe violation
         env:
-          AXE_VIOLATIONS: ${{ steps.axe_check.outputs.AXE_VIOLATIONS }}
+          AXE_VIOLATIONS_PATH: ${{ steps.axe_check.outputs.AXE_VIOLATIONS_PATH }}
         run: |
           # An empty output used to give jq nothing to count, and the job
           # failed with "Axe found  accessibility violation(s)".
-          if [ -z "$AXE_VIOLATIONS" ]; then
-            echo "::error::axe-check set no AXE_VIOLATIONS output, so there is nothing to gate on."
+          if [ ! -s "$AXE_VIOLATIONS_PATH" ]; then
+            echo "::error::axe-check wrote no results to \"$AXE_VIOLATIONS_PATH\", so there is nothing to gate on."
             exit 1
           fi
 
-          total=$(echo "$AXE_VIOLATIONS" | jq '[.[].violations[]] | length')
+          total=$(jq '[.[].violations[]] | length' "$AXE_VIOLATIONS_PATH")
 
           if [ "$total" -eq 0 ]; then
             echo "No axe violations on any checked route."
@@ -125,8 +172,13 @@ jobs:
           fi
 
           echo "::error::Axe found $total accessibility violation(s):"
-          echo "$AXE_VIOLATIONS" | jq -r '
+          jq -r '
+            def fold: (. // "") | tostring | explode | map(if . < 32 or . == 127 then 32 else . end) | implode | gsub("##\\["; "## [");
             .[] | select(.violations | length > 0) |
-            "\(.route):\n" + (.violations | map("  - [\(.impact // "unknown")] \(.id): \(.help)") | join("\n"))
-          '
+            "Route \(.route | fold)" + (if (.variant // "") != "" then " (\(.variant | fold))" else "" end) + ":\n" + (.violations | map(
+              "  - \(.id | fold): " + ([.nodes[]? | (.target | [.. | strings] | join(" ") | fold)] | .[:10] | join(" | ") | if . == "" then "(no nodes)" else . end)
+              + (if (.nodes | length) > 10 then " (+\((.nodes | length) - 10) more)" else "" end)
+              + " -- [\((.impact // "unknown") | fold)] \(.help | fold)"
+            ) | join("\n"))
+          ' "$AXE_VIOLATIONS_PATH"
           exit 1

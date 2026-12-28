@@ -9,17 +9,25 @@ description: >
 
 inputs:
   KIND:
-    description: Which checker produced DATA, 'spellcheck', 'axe', 'ats', 'secrets', or 'failure' (a workflow's failure notice). Also names the comment's hidden marker, with COMMENT_KEY appended.
+    description: Which checker produced DATA, 'spellcheck', 'axe', 'ats', 'secrets', 'lighthouse', or 'failure' (a workflow's failure notice). Also names the comment's hidden marker, with COMMENT_KEY appended.
     required: true
   DATA:
     description: >
       The checker's output as JSON. spellcheck: SPELL_ERRORS. axe:
       AXE_VIOLATIONS. ats: the whole ats-check outputs object
-      (toJSON(steps.<id>.outputs)). secrets: redacted FINDINGS array.
+      (toJSON(steps.<id>.outputs)). secrets: redacted FINDINGS array. lighthouse: LIGHTHOUSE_RESULTS.
       failure: { workflow, subject, run_url }.
       A clean result removes the old comment. Empty DATA fails the job, except
-      for KIND failure, where it clears the failure notice.
-    required: true
+      for KIND failure, where it clears the failure notice. One env var carries
+      it, so it must stay under 128 KiB. Use DATA_PATH for anything larger.
+    required: false
+    default: ""
+  DATA_PATH:
+    description: >
+      Path of a file holding the same JSON as DATA. Wins over DATA. A missing,
+      unreadable or empty file fails the job.
+    required: false
+    default: ""
   COMMENT_ON_PR:
     description: Set to 'false' to turn commenting off.
     required: false
@@ -79,7 +87,9 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         KIND: ${{ inputs.KIND }}
-        DATA: ${{ inputs.DATA }}
+        # Left empty when there is a file, so a large DATA cannot stop the step.
+        DATA: ${{ inputs.DATA_PATH == '' && inputs.DATA || '' }}
+        DATA_PATH: ${{ inputs.DATA_PATH }}
         # For file:line links in the spellcheck comment: the PR head commit,
         # or the run's commit outside a PR. Env only, never in the run string.
         REPO: ${{ inputs.GITHUB_ORG || github.repository }}

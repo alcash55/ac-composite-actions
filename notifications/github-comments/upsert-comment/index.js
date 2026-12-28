@@ -20,6 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { parsePrNumber, parseRepo, requireEnv } from '../config.js';
 
 const MARKER_PREFIX = '<!-- ac-composite-actions:';
+const TRUSTED_ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 
 /**
  * @param {string} key - check name, lowercase letters, digits, and hyphens
@@ -94,12 +95,19 @@ export function readConfig(env = process.env) {
  * Comments that carry this marker. Matching the start of the body, not
  * anywhere in it, means a PR author who pastes the marker into their own
  * comment, or into a filename the check echoes back, cannot get it adopted.
- * @param {{ id: number, body?: string | null }[]} comments
+ * Anyone can comment on a public PR, so the author counts too: a stranger who
+ * starts a comment with the marker would otherwise own the results. The
+ * association covers callers whose GH_TOKEN is a person's token, not a bot's.
+ * @param {{ id: number, body?: string | null, user?: { type?: string } | null, author_association?: string }[]} comments
  * @param {string} marker
  * @returns {{ id: number, body?: string | null }[]}
  */
 export function findMarked(comments, marker) {
-  return comments.filter((comment) => comment.body?.startsWith(marker));
+  return comments.filter(
+    (comment) =>
+      comment.body?.startsWith(marker) &&
+      (comment.user?.type === 'Bot' || TRUSTED_ASSOCIATIONS.includes(comment.author_association)),
+  );
 }
 
 /**
