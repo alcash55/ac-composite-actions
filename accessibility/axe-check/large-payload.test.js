@@ -133,6 +133,14 @@ describe('violations larger than one env var can hold', () => {
     expect(result.stdout).toContain('Route /page-59:\n  - color-contrast: main > a.link-59-0');
   });
 
+  it.skipIf(spawnSync('jq', ['--version']).status !== 0)('splits "##[" in the failure step, which the runner reads as a command', () => {
+    const { steps } = scan(entriesWith(1, () => '##[stop-commands]x'));
+    const result = runStep(failureStep, { steps, inputs: {}, github: github(dir) });
+
+    expect(result.stdout).toContain('## [stop-commands]x');
+    expect(result.stdout).not.toContain('##[');
+  });
+
   // 60,000 characters of CJK selectors is about 170 KB.
   it('keeps a non-Latin comment body small enough for the upsert step, and says what it left out', () => {
     const wide = entriesWith(200, (i, n) => `.${'链'.repeat(190)}-${i}-${n}`);

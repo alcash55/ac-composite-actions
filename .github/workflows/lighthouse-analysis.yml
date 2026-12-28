@@ -171,6 +171,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        # BUILD_COMMAND runs PR code, which could read a token left in .git.
+        with:
+          persist-credentials: false
 
       - name: Lighthouse check
         uses: alcash55/ac-composite-actions/lighthouse@main

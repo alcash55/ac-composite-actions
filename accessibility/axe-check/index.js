@@ -126,7 +126,15 @@ export function readConfig(env = process.env) {
  * @returns {{ route: string, violations: object[], variant?: string }[]}
  */
 export function loadResultsEntries(absolutePath) {
-  const raw = JSON.parse(readFileSync(absolutePath, "utf-8"));
+  const text = readFileSync(absolutePath, "utf-8");
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    // The parser's message quotes the file, and PR code can make this path a
+    // symlink to another file on the runner.
+    throw new Error(`RESULTS_PATH is not valid JSON: ${absolutePath}`);
+  }
 
   if (!Array.isArray(raw)) {
     throw new Error(`RESULTS_PATH must contain a JSON array, got ${typeof raw}`);
@@ -382,7 +390,8 @@ export const MAX_SELECTORS_PER_VIOLATION = 10;
 // RESULTS_PATH entries can come from PR code, so every field printed to the
 // runner log is untrusted. A raw newline plus `::error::` is a workflow
 // command; control characters (ESC, BEL) can also forge or hide output.
-const fold = (value) => String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ");
+// The runner also reads "##[command]" anywhere in a line, so that prefix is split.
+const fold = (value) => String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replaceAll("##[", "## [");
 
 function selectorsOf(violation) {
   return (violation.nodes ?? []).map((node) => {

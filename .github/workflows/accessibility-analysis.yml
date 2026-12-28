@@ -126,6 +126,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: ♿ Axe Accessibility Check
         id: axe_check
@@ -171,7 +173,7 @@ jobs:
 
           echo "::error::Axe found $total accessibility violation(s):"
           jq -r '
-            def fold: (. // "") | tostring | explode | map(if . < 32 or . == 127 then 32 else . end) | implode;
+            def fold: (. // "") | tostring | explode | map(if . < 32 or . == 127 then 32 else . end) | implode | gsub("##\\["; "## [");
             .[] | select(.violations | length > 0) |
             "Route \(.route | fold)" + (if (.variant // "") != "" then " (\(.variant | fold))" else "" end) + ":\n" + (.violations | map(
               "  - \(.id | fold): " + ([.nodes[]? | (.target | [.. | strings] | join(" ") | fold)] | .[:10] | join(" | ") | if . == "" then "(no nodes)" else . end)

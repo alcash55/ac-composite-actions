@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'child_process';
-import { mkdtempSync, readFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { parse } from 'yaml';
@@ -53,6 +53,25 @@ describe('action.yml report artifact', () => {
     for (const other of [{ WORKING_DIRECTORY: 'admin' }, { JOB_INDEX: '1' }, { BASE_URL: 'http://b' }, { ROUTES: '/b' }]) {
       expect(nameFor({ ...base, ...other }), JSON.stringify(other)).not.toBe(nameFor(base));
     }
+  });
+
+  it('removes symlinks from the folder before the upload, and keeps the reports and the link target', () => {
+    const root = mkdtempSync(join(tmpdir(), 'lh-links-'));
+    const reports = join(root, 'results');
+    mkdirSync(join(reports, 'mobile'), { recursive: true });
+    writeFileSync(join(reports, 'mobile', 'report.json'), '{}');
+    writeFileSync(join(root, 'outside'), 'keep');
+    symlinkSync(join(root, 'outside'), join(reports, 'mobile', 'leak'));
+    nameFor({ REPORT_PATH: reports });
+    expect(existsSync(join(reports, 'mobile', 'leak'))).toBe(false);
+    expect(existsSync(join(reports, 'mobile', 'report.json'))).toBe(true);
+    expect(readFileSync(join(root, 'outside'), 'utf-8')).toBe('keep');
+
+    symlinkSync(reports, join(root, 'linked'));
+    const r = spawnSync('bash', ['-eo', 'pipefail', '-c', naming.run], {
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: join(root, 'out'), REPORT_PATH: join(root, 'linked') },
+    });
+    expect(r.status).toBe(1);
   });
 
   it('puts a safe form of COMMENT_KEY in the name', () => {

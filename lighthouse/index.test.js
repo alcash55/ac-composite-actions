@@ -162,9 +162,13 @@ describe('readConfig RESULTS_DIR safety', () => {
     expect(() => readConfig({ ...BASE, GITHUB_WORKSPACE: ws, RESULTS_DIR })).toThrow(/RESULTS_DIR/);
   });
 
-  it('accepts a symlink that stays inside, and a workspace reached through one', () => {
-    const { root, ws } = linked();
-    expect(() => readConfig({ ...BASE, GITHUB_WORKSPACE: ws, RESULTS_DIR: 'in/lh' })).not.toThrow();
+  it('rejects a symlink to another folder of the checkout, which would be uploaded', () => {
+    const { ws } = linked();
+    expect(() => readConfig({ ...BASE, GITHUB_WORKSPACE: ws, RESULTS_DIR: 'in/lh' })).toThrow(/must not go through a symlink/);
+  });
+
+  it('accepts a workspace reached through a symlink', () => {
+    const { root } = linked();
     expect(() => readConfig({ ...BASE, GITHUB_WORKSPACE: join(root, 'ws-link'), RESULTS_DIR: 'real/lh' })).not.toThrow();
   });
 
@@ -342,6 +346,14 @@ describe('failureMessage', () => {
 
   it('is empty when everything passed', () => {
     expect(failureMessage([{ url: 'u', formFactor: 'mobile', scores: GOOD, floors: FLOORS, passed: true }])).toBe('');
+  });
+
+  it('splits "##[" in a URL, which the runner reads as a command', () => {
+    const msg = failureMessage([
+      { url: 'http://a/#x##[stop-commands]y', formFactor: 'mobile', scores: { ...GOOD, seo: 0.1 }, floors: FLOORS, passed: false },
+    ]);
+    expect(msg).toContain('## [stop-commands]y');
+    expect(msg).not.toContain('##[');
   });
 });
 

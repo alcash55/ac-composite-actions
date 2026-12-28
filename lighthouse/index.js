@@ -123,6 +123,11 @@ export function readConfig(env = process.env) {
     );
   }
 
+  // A PR can commit a symlink here, and the whole folder is uploaded as an artifact.
+  if (inside !== relative(resolve(workspace), resolvedResults)) {
+    throw new Error(`RESULTS_DIR must not go through a symlink, got "${resultsDir}"`);
+  }
+
   return {
     baseUrl,
     serverCommand,
@@ -202,10 +207,13 @@ export function failureMessage(entries) {
             : `${m.category} has no score, the floor is ${show(m.floor)}`,
         )
         .join(", ");
-      return `${entry.formFactor} ${entry.url}: ${misses}`;
+      return `${entry.formFactor} ${logText(entry.url)}: ${misses}`;
     })
     .join("\n");
 }
+
+// The runner reads "##[command]" anywhere in a log line, and the site picks the final URL.
+const logText = (text) => String(text).replaceAll("##[", "## [");
 
 // Markdown and HTML read nothing into a numeric entity, so text in a cell stays text.
 const cell = (text) =>
@@ -438,7 +446,7 @@ export async function run(env = process.env, deps = {}) {
     core.setOutput("ASSERTION_FAILURES", failures);
 
     for (const entry of entries) {
-      core.info(`${entry.formFactor} ${entry.url}: ${entry.passed ? "passed" : "below a floor"}`);
+      core.info(`${entry.formFactor} ${logText(entry.url)}: ${entry.passed ? "passed" : "below a floor"}`);
     }
     if (errors.length > 0) core.setFailed(`Lighthouse could not run: ${errors.join("; ")}`);
   } catch (e) {

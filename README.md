@@ -552,6 +552,7 @@ self-driven mode only.
 
 `BLOCK_EXTERNAL` does not intercept redirects. If `BASE_URL` redirects to another origin, the page
 loads from there and the action blocks that origin's assets. Point `BASE_URL` at the final origin.
+Shared workers and WebRTC also get past it. It makes scans repeatable. It is not network isolation.
 
 Each route loads to the `load` event, then gets up to 10 seconds to go network idle. A route still
 busy after that is scanned as it is and logged as a warning.
@@ -933,7 +934,8 @@ permissions:
 
 PRs from forks get a read-only `GITHUB_TOKEN` under `pull_request`, so they get the warning and no
 comment. `pull_request_target` runs with write access, so use it only if you understand what it
-exposes.
+exposes. Under that trigger, never let `lighthouse` build or serve a fork's code: `BUILD_COMMAND` and
+`SERVER_COMMAND` run it in a job that holds a write token.
 
 The reusable workflows differ: `resume-analysis.yml` keeps its single combined spelling comment and
 turns the spellcheck comment off, and posts only the ATS comment on top. `accessibility-analysis.yml`

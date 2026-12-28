@@ -256,12 +256,20 @@ runs:
       id: artifact
       if: ${{ always() && inputs.UPLOAD_ARTIFACT != 'false' && steps.lighthouse.outputs.REPORT_PATH != '' }}
       shell: bash
+      # upload-artifact follows symlinks, and PR code can put one in the folder
+      # that points at any file on the runner. lhci writes none itself.
       run: |
+        if [ -L "$REPORT_PATH" ]; then
+          echo "::error::RESULTS_DIR is a symlink, so the reports are not uploaded"
+          exit 1
+        fi
+        if [ -d "$REPORT_PATH" ]; then find "$REPORT_PATH" -type l -delete; fi
         hash=$(printf '%s\0' "$JOB_INDEX" "$WORKING_DIRECTORY" "$BASE_URL" "$SERVER_COMMAND" "$ROUTES" "$FORM_FACTORS" "$RESULTS_DIR" "$COMMENT_KEY" | sha256sum | cut -c1-8)
         # Artifact names reject slashes, colons and the like.
         key=$(printf '%s' "$COMMENT_KEY" | tr -c 'A-Za-z0-9' '-')
         echo "NAME=lighthouse-$GITHUB_JOB-$GITHUB_RUN_ATTEMPT-${key:+$key-}$hash" >> "$GITHUB_OUTPUT"
       env:
+        REPORT_PATH: ${{ steps.lighthouse.outputs.REPORT_PATH }}
         JOB_INDEX: ${{ strategy.job-index }}
         WORKING_DIRECTORY: ${{ inputs.WORKING_DIRECTORY }}
         BASE_URL: ${{ inputs.BASE_URL }}

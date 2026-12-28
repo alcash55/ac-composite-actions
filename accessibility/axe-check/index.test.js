@@ -763,6 +763,28 @@ describe('summarizeViolations', () => {
     expect(lines.join('\n')).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f]/);
   });
 
+  it('splits "##[", which the runner reads as a command anywhere in a line', () => {
+    const evil = '##[stop-commands]x';
+    const entry = {
+      route: evil,
+      variant: evil,
+      violations: [{ id: evil, impact: evil, help: evil, helpUrl: evil, nodes: [{ target: [evil] }] }],
+    };
+    expect(summarizeViolations([entry])).not.toContain('##[');
+  });
+
+  it('does not quote the file when RESULTS_PATH is not JSON', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'axe-bad-')), 'r.json');
+    writeFileSync(path, 'hunter2-secret');
+    let message = '';
+    try {
+      loadResultsEntries(path);
+    } catch (e) {
+      message = e.message;
+    }
+    expect(message).toBe(`RESULTS_PATH is not valid JSON: ${path}`);
+  });
+
   it('keeps a newline in a selector from starting a new log line', () => {
     const nodes = [{ target: ['a\n::error::pwned'] }];
     const summary = summarizeViolations([{ route: '/', violations: [{ ...VIOLATION, nodes }] }]);
