@@ -675,7 +675,7 @@ describe('renderSummary', () => {
     const md = renderSummary([entry(), entry({ formFactor: 'desktop' })]);
     expect(rows(md)).toHaveLength(4); // head, rule, 2 rows
     expect(rows(md)[2]).toBe(
-      '| http&#58;//x/ | mobile | 0.97 (floor 0.9) | 1 (floor 0.9) | 1 (floor 0.9) | 1 (floor 0.9) | pass |',
+      '| <code>http&#58;//x/</code> | mobile | 0.97 (floor 0.9) | 1 (floor 0.9) | 1 (floor 0.9) | 1 (floor 0.9) | pass |',
     );
   });
 
@@ -692,7 +692,8 @@ describe('renderSummary', () => {
     expect(rows(md)).toHaveLength(3);
     expect(rows(md)[2].split('|')).toHaveLength(9);
     expect(md.split('\n').filter((l) => l.startsWith('##'))).toEqual(['## Lighthouse']);
-    expect(rows(md)[2]).not.toMatch(/[`<>\[\]_]/);
+    // The URL cell has the one tag we write ourselves; nothing from the URL adds another.
+    expect(rows(md)[2].replace(/^\| <code>(.*?)<\/code> \|/, '| $1 |')).not.toMatch(/[`<>\[\]_]/);
   });
 
   it('says so when nothing ran, and lists why', () => {

@@ -164,10 +164,19 @@ describe('lighthouse action builds and serves the site (real lhci)', () => {
   it('fails after the timeout, naming the pattern, with no reports and no server left', async () => {
     const workspace = project();
     const started = Date.now();
-    await audit(workspace, { SERVER_COMMAND: `node server.js ${PORT} quiet`, SERVER_READY_TIMEOUT: '3000' });
+    // lhci is mid-audit when the timeout kills it, and Chrome runs in its own
+    // process group, so look for it by a flag nothing else passes.
+    const marker = `--lh-test-${process.pid}-${started}`;
+    await audit(workspace, {
+      SERVER_COMMAND: `node server.js ${PORT} quiet`,
+      SERVER_READY_TIMEOUT: '3000',
+      CHROME_FLAGS: `--no-sandbox --headless=new ${marker}`,
+    });
+    const survivors = () => spawnSync('pgrep', ['-af', '--', marker], { encoding: 'utf-8' }).stdout.trim();
     expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/SERVER_READY_PATTERN "Local" within 3000 ms/));
     expect(Date.now() - started).toBeLessThan(30000);
     expect(existsSync(join(workspace, 'results', 'mobile', 'manifest.json'))).toBe(false);
     expect(await listening(PORT)).toBe(false);
+    await vi.waitFor(() => expect(survivors()).toBe(''), { timeout: 5000 });
   }, 300000);
 });

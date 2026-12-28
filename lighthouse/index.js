@@ -1,4 +1,4 @@
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { appendFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
@@ -224,7 +224,8 @@ export function renderSummary(entries, errors = []) {
     );
     const scores = CATEGORIES.map((c) => `${score(entry.scores[c])} (floor ${show(entry.floors[c])})`);
     const result = entry.passed ? "pass" : `fail&#58; ${misses.join(", ")}`;
-    return `| ${[cell(entry.url), entry.formFactor, ...scores, result].join(" | ")} |`;
+    // GitHub still links an entity-encoded @name outside a code element.
+    return `| ${[`<code>${cell(entry.url)}</code>`, entry.formFactor, ...scores, result].join(" | ")} |`;
   });
 
   const table = rows.length
@@ -280,6 +281,17 @@ export function readManifestScores(outputDir, aggregation = "median-run") {
 // lhci 0.15.1 prints this and audits anyway when the ready pattern never shows.
 const NOT_READY = "Timed out waiting for the server to start listening";
 
+/** Every live process under `root`, whatever process group it moved itself to. */
+function descendants(root) {
+  const table = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf-8" }).stdout ?? "";
+  const pairs = table.trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number));
+  const found = [root];
+  for (const parent of found) {
+    found.push(...pairs.filter(([, ppid]) => ppid === parent).map(([pid]) => pid));
+  }
+  return found.slice(1);
+}
+
 function lhciRunner({ lhciVersion, chromePath, serverCommand }) {
   // Async, not spawnSync: a blocked event loop would also block a fixture
   // server living in the same process (the integration test), and hang lhci.
@@ -288,16 +300,20 @@ function lhciRunner({ lhciVersion, chromePath, serverCommand }) {
       const child = spawn("npx", ["--yes", `@lhci/cli@${lhciVersion}`, "autorun", `--config=${configPath}`], {
         cwd,
         stdio: ["inherit", serverCommand ? "pipe" : "inherit", "inherit"],
-        // Its own process group, so one kill takes lhci, Chrome and the server.
+        // Its own process group, so the server is still reachable after lhci exits.
         detached: Boolean(serverCommand),
         env: { ...process.env, CHROME_PATH: chromePath },
       });
-      const killGroup = () => {
+      const killAll = () => {
         if (!serverCommand || !child.pid) return;
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch (e) {
-          if (e.code !== "ESRCH") throw e; // ESRCH: everything already exited.
+        // Chrome starts in a group of its own, so the group kill alone misses it.
+        // Read the tree first: killing a parent hides its children from the walk.
+        for (const pid of [...descendants(child.pid), -child.pid]) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch (e) {
+            if (e.code !== "ESRCH") throw e; // ESRCH: already exited.
+          }
         }
       };
 
@@ -309,12 +325,12 @@ function lhciRunner({ lhciVersion, chromePath, serverCommand }) {
         if (!serverNotReady && tail.includes(NOT_READY)) {
           serverNotReady = true;
           // Long enough for lhci to print the server's output first.
-          setTimeout(killGroup, 500);
+          setTimeout(killAll, 500);
         }
       });
       child.on("error", (error) => done({ status: null, error }));
       // "exit", then kill, then "close": a leftover server holding the pipe would delay "close".
-      child.on("exit", killGroup);
+      child.on("exit", killAll);
       child.on("close", (status) => done({ status, serverNotReady }));
     });
 }
