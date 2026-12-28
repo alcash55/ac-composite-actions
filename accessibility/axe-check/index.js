@@ -5,6 +5,51 @@ import { pathToFileURL } from "node:url";
 
 export const DEFAULT_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
+/** The values Playwright's `colorScheme` context option takes. */
+const COLOR_SCHEMES = ["light", "dark", "no-preference"];
+
+/**
+ * @param {string} [value] - VIEWPORTS: space delimited name=WIDTHxHEIGHT pairs
+ * @returns {{ name: string, width: number, height: number }[]} empty when unset
+ */
+export function parseViewports(value = "") {
+  const names = new Set();
+
+  return value
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((token) => {
+      const [, name, width, height] = token.match(/^([^=]+)=(\d+)x(\d+)$/) ?? [];
+      if (!name || !Number(width) || !Number(height)) {
+        throw new Error(`VIEWPORTS: "${token}" is not name=WIDTHxHEIGHT with a positive width and height`);
+      }
+      if (names.has(name)) {
+        throw new Error(`VIEWPORTS: "${token}" repeats the name "${name}"`);
+      }
+      names.add(name);
+      return { name, width: Number(width), height: Number(height) };
+    });
+}
+
+/**
+ * @param {string} [value] - COLOR_SCHEMES: space delimited
+ * @returns {string[]} ["light"] when unset
+ */
+export function parseColorSchemes(value = "") {
+  const schemes = value.split(/\s+/).filter(Boolean);
+
+  schemes.forEach((scheme, index) => {
+    if (!COLOR_SCHEMES.includes(scheme)) {
+      throw new Error(`COLOR_SCHEMES: "${scheme}" is not one of ${COLOR_SCHEMES.join(", ")}`);
+    }
+    if (schemes.indexOf(scheme) !== index) {
+      throw new Error(`COLOR_SCHEMES: "${scheme}" is listed twice`);
+    }
+  });
+
+  return schemes.length ? schemes : ["light"];
+}
+
 /**
  * Reads and validates every environment variable this action depends on.
  * Exactly one of two sources is required:
@@ -17,7 +62,8 @@ export const DEFAULT_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22
  * A missing pair of inputs throws rather than silently doing nothing — the
  * whole point of this action is to fail loudly when it cannot check
  * anything, not to report a clean run that never ran.
- * @returns {{ resultsPath: string|null, baseUrl: string|null, routes: string[], tags: string[] }}
+ * @returns {{ resultsPath: string|null, baseUrl: string|null, routes: string[], tags: string[],
+ *   viewports: { name: string, width: number, height: number }[], colorSchemes: string[] }}
  */
 export function readConfig(env = process.env) {
   const resultsPath = env.RESULTS_PATH || null;
@@ -35,7 +81,10 @@ export function readConfig(env = process.env) {
     );
   }
 
-  return { resultsPath, baseUrl, routes, tags };
+  const viewports = parseViewports(env.VIEWPORTS);
+  const colorSchemes = parseColorSchemes(env.COLOR_SCHEMES);
+
+  return { resultsPath, baseUrl, routes, tags, viewports, colorSchemes };
 }
 
 /**
@@ -123,9 +172,12 @@ export async function gotoSettled(page, url) {
  * @param {string} baseUrl
  * @param {string[]} routes
  * @param {string[]} tags
- * @returns {Promise<{ route: string, violations: object[] }[]>}
+ * @param {object} [options]
+ * @param {{ name: string, width: number, height: number }[]} [options.viewports] - empty keeps Playwright's 1280x720
+ * @param {string[]} [options.colorSchemes]
+ * @returns {Promise<{ route: string, violations: object[], variant?: string }[]>}
  */
-export async function runAxeSelfDriven(baseUrl, routes, tags) {
+export async function runAxeSelfDriven(baseUrl, routes, tags, { viewports = [], colorSchemes = ["light"] } = {}) {
   const { chromium } = await import("playwright");
   const { default: AxeBuilder } = await import("@axe-core/playwright");
   const browser = await chromium.launch();
@@ -133,21 +185,37 @@ export async function runAxeSelfDriven(baseUrl, routes, tags) {
   try {
     const entries = [];
 
-    for (const route of routes) {
-      // A dedicated context per route, not the single page browser.newPage()
+    // Every route at every viewport and scheme. A variant is only named when
+    // there is something to tell apart, so default callers see no new key.
+    const labeled = viewports.length > 0 || colorSchemes.length > 1;
+    const checks = routes.flatMap((route) =>
+      (viewports.length ? viewports : [null]).flatMap((viewport) =>
+        colorSchemes.map((colorScheme) => ({
+          route,
+          contextOptions: {
+            ...(viewport && { viewport: { width: viewport.width, height: viewport.height } }),
+            colorScheme,
+          },
+          variant: labeled ? [viewport?.name, colorScheme].filter(Boolean).join(", ") : undefined,
+        }))
+      )
+    );
+
+    for (const { route, contextOptions, variant } of checks) {
+      // A dedicated context per check, not the single page browser.newPage()
       // hands back. @axe-core/playwright's analyze() opens its own blank
       // page via page.context().newPage() to collect results, and Playwright
       // refuses that call on the implicit context browser.newPage() creates
       // ("Please use browser.newContext()"). That implicit context only
-      // allows one page. A context per route also means no route inherits
-      // cookies or storage a previous route's page set.
-      const context = await browser.newContext();
+      // allows one page. A context per check also means none inherits
+      // cookies or storage a previous one's page set.
+      const context = await browser.newContext(contextOptions);
 
       try {
         const page = await context.newPage();
         await gotoSettled(page, new URL(route, baseUrl).toString());
         const results = await new AxeBuilder({ page }).withTags(tags).analyze();
-        entries.push({ route, violations: results.violations });
+        entries.push({ route, ...(variant && { variant }), violations: results.violations });
       } finally {
         await context.close();
       }
@@ -264,7 +332,7 @@ export async function run() {
 
   const entries = config.resultsPath
     ? loadResultsEntries(join(workspace, config.resultsPath))
-    : await runAxeSelfDriven(config.baseUrl, config.routes, config.tags);
+    : await runAxeSelfDriven(config.baseUrl, config.routes, config.tags, config);
 
   // An empty results file used to pass as a clean run that checked nothing.
   if (entries.length === 0) {

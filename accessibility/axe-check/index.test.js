@@ -48,6 +48,7 @@ vi.mock('@axe-core/playwright', () => ({
 }));
 
 import * as core from '@actions/core';
+import { chromium } from 'playwright';
 import {
   DEFAULT_TAGS,
   readConfig,
@@ -58,6 +59,8 @@ import {
   summaryMarkdown,
   MAX_SELECTORS_PER_VIOLATION,
   run,
+  parseViewports,
+  parseColorSchemes,
 } from './index.js';
 
 const VIOLATION = {
@@ -311,6 +314,120 @@ describe('runAxeSelfDriven', () => {
     );
     expect(mockContext.close).toHaveBeenCalledOnce();
     expect(mockBrowser.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('parseViewports', () => {
+  it('parses space delimited name=WIDTHxHEIGHT pairs', () => {
+    expect(parseViewports(' phone=390x844  desktop=1366x800 ')).toEqual([
+      { name: 'phone', width: 390, height: 844 },
+      { name: 'desktop', width: 1366, height: 800 },
+    ]);
+  });
+
+  it.each([undefined, '', '  '])('returns no viewports for %j', (value) => {
+    expect(parseViewports(value)).toEqual([]);
+  });
+
+  it.each(['phone', 'phone=390', '=390x844', 'phone=0x844', 'phone=390x0', 'phone=-390x844', 'phone=390x844x2'])(
+    'rejects %j, quoting it',
+    (token) => {
+      expect(() => parseViewports(`desktop=1366x800 ${token}`)).toThrow(`"${token}"`);
+    }
+  );
+
+  it('rejects a duplicate name, quoting the second token', () => {
+    expect(() => parseViewports('phone=390x844 phone=400x900')).toThrow('"phone=400x900"');
+  });
+});
+
+describe('parseColorSchemes', () => {
+  it.each([undefined, '', '  '])('defaults %j to light', (value) => {
+    expect(parseColorSchemes(value)).toEqual(['light']);
+  });
+
+  it('accepts light, dark and no-preference', () => {
+    expect(parseColorSchemes('light dark no-preference')).toEqual(['light', 'dark', 'no-preference']);
+  });
+
+  it.each(['Dark', 'sepia', 'light,dark'])('rejects %j, quoting it', (token) => {
+    expect(() => parseColorSchemes(token)).toThrow(`"${token}"`);
+  });
+
+  it('rejects a repeated scheme', () => {
+    expect(() => parseColorSchemes('dark dark')).toThrow('"dark"');
+  });
+});
+
+describe('viewports and color schemes', () => {
+  const viewports = [
+    { name: 'phone', width: 390, height: 844 },
+    { name: 'desktop', width: 1366, height: 800 },
+  ];
+  const routes = Array.from({ length: 12 }, (_, i) => `/r${i}`);
+
+  it('runs every route at every viewport and scheme, each in its own context', async () => {
+    const entries = await runAxeSelfDriven('https://example.com', routes, ['wcag2a'], {
+      viewports,
+      colorSchemes: ['light', 'dark'],
+    });
+
+    expect(entries).toHaveLength(48);
+    expect(entries.slice(0, 4).map((e) => [e.route, e.variant])).toEqual([
+      ['/r0', 'phone, light'],
+      ['/r0', 'phone, dark'],
+      ['/r0', 'desktop, light'],
+      ['/r0', 'desktop, dark'],
+    ]);
+    expect(mockBrowser.newContext).toHaveBeenCalledTimes(48);
+    expect(mockBrowser.newContext).toHaveBeenNthCalledWith(2, {
+      viewport: { width: 390, height: 844 },
+      colorScheme: 'dark',
+    });
+  });
+
+  it('labels by scheme alone when there are several schemes and no viewports', async () => {
+    const entries = await runAxeSelfDriven('https://example.com', ['/'], ['wcag2a'], {
+      colorSchemes: ['light', 'dark'],
+    });
+    expect(entries.map((e) => e.variant)).toEqual(['light', 'dark']);
+  });
+
+  it('adds no variant and no viewport with neither input set', async () => {
+    const entries = await runAxeSelfDriven('https://example.com', ['/'], ['wcag2a']);
+    expect(JSON.stringify(entries)).toBe('[{"route":"/","violations":[]}]');
+    expect(mockBrowser.newContext).toHaveBeenCalledWith({ colorScheme: 'light' });
+  });
+
+  it.each([
+    ['VIEWPORTS', 'phone=big'],
+    ['COLOR_SCHEMES', 'sepia'],
+  ])('rejects a bad %s before the browser launches', async (name, value) => {
+    process.env.BASE_URL = 'https://example.com';
+    process.env.ROUTES = '/';
+    process.env[name] = value;
+    try {
+      await expect(run()).rejects.toThrow(`"${value}"`);
+      expect(chromium.launch).not.toHaveBeenCalled();
+    } finally {
+      delete process.env[name];
+      delete process.env.BASE_URL;
+      delete process.env.ROUTES;
+    }
+  });
+});
+
+describe('action.yml forwards the self-driven inputs', () => {
+  const doc = parse(readFileSync(new URL('./action.yml', import.meta.url), 'utf-8'));
+  const step = doc.runs.steps.find((s) => s.id === 'axe_check');
+
+  it.each([
+    ['VIEWPORTS', ''],
+    ['COLOR_SCHEMES', 'light'],
+  ])('%s is declared with default %j and passed through env', (name, value) => {
+    expect(doc.inputs[name]?.default, `inputs.${name}.default`).toBe(value);
+    expect(step.env[name]).toBe(`\${{ inputs.${name} }}`);
+    expect(step.run).not.toContain(`inputs.${name}`);
   });
 });
 

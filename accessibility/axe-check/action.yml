@@ -39,6 +39,19 @@ inputs:
       supplying RESULTS_PATH is expected to have checked against.
     required: false
     default: "wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa"
+  VIEWPORTS:
+    description: >
+      Space delimited name=WIDTHxHEIGHT pairs for self-driven mode, such as
+      "phone=390x844 desktop=1366x800". Every route runs at every size. Empty
+      keeps Playwright's 1280x720.
+    required: false
+    default: ""
+  COLOR_SCHEMES:
+    description: >
+      Space delimited color schemes for self-driven mode: light, dark,
+      no-preference. Every route runs under every scheme.
+    required: false
+    default: "light"
   GH_TOKEN:
     description: Token that can write PR comments. Defaults to the job's GITHUB_TOKEN.
     required: false
@@ -145,6 +158,8 @@ runs:
         ROUTES: ${{ inputs.ROUTES }}
         BASE_URL: ${{ inputs.BASE_URL }}
         TAGS: ${{ inputs.TAGS }}
+        VIEWPORTS: ${{ inputs.VIEWPORTS }}
+        COLOR_SCHEMES: ${{ inputs.COLOR_SCHEMES }}
 
     # Own marker (`axe`), so this comment never collides with the spellcheck or ATS
     # comment on the same PR.
