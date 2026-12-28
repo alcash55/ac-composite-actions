@@ -1,0 +1,145 @@
+name: Lighthouse check
+description: >
+  Audits every route of a running site with Lighthouse CI at each form
+  factor, asserts a floor for the performance, accessibility, best-practices
+  and seo categories, and reports the scores. Unlike accessibility/axe-check,
+  which only reports and leaves failing to the caller, this action fails the
+  job itself when a score is under its floor. The failure comes from the last
+  step, after every form factor has run and later steps (summary, comment)
+  have had their turn. Set FAIL_ON_ASSERTION to "false" to report only.
+
+inputs:
+  BASE_URL:
+    description: >
+      URL of a site that is already running and reachable from this job's
+      runner. A server started in a different job is not.
+    required: true
+  ROUTES:
+    description: Space delimited paths to audit, each resolved against BASE_URL.
+    required: true
+  FORM_FACTORS:
+    description: Space delimited form factors, "mobile" and/or "desktop". Each runs with the same assertions.
+    required: false
+    default: "mobile desktop"
+  MIN_PERFORMANCE:
+    description: Performance floor from 0 to 1. A score under it fails.
+    required: false
+    default: "0.9"
+  MIN_ACCESSIBILITY:
+    description: Accessibility floor from 0 to 1.
+    required: false
+    default: "0.9"
+  MIN_BEST_PRACTICES:
+    description: Best-practices floor from 0 to 1.
+    required: false
+    default: "0.9"
+  MIN_SEO:
+    description: SEO floor from 0 to 1.
+    required: false
+    default: "0.9"
+  RUNS:
+    description: Lighthouse runs per URL and form factor. One run on a shared runner swings several points, so the aggregate is asserted.
+    required: false
+    default: "3"
+  AGGREGATION:
+    description: How runs combine, one of median-run, median, optimistic or pessimistic.
+    required: false
+    default: "median-run"
+  CHROME_FLAGS:
+    description: Flags passed to Chromium.
+    required: false
+    default: "--no-sandbox --headless=new"
+  LHCI_VERSION:
+    description: Version of @lhci/cli, fetched with npx outside this action's own install.
+    required: false
+    default: "0.15.1"
+  RESULTS_DIR:
+    description: Where lhci writes reports, one subfolder per form factor. Relative to the checkout.
+    required: false
+    default: ".lighthouseci/results"
+  FAIL_ON_ASSERTION:
+    description: Fail the job when any score is under its floor. "false" reports without failing. An lhci error always fails.
+    required: false
+    default: "true"
+
+outputs:
+  LIGHTHOUSE_RESULTS:
+    description: >
+      JSON array with one { url, formFactor, scores, floors, passed } entry
+      per URL and form factor. Scores and floors run from 0 to 1. Always
+      valid JSON, "[]" when nothing ran. When lhci errors for one form factor,
+      the entries from the form factors that did score are still emitted, so
+      the array is partial rather than "[]" and the job fails.
+    value: ${{ steps.lighthouse.outputs.LIGHTHOUSE_RESULTS }}
+  REPORT_PATH:
+    description: Absolute path of the folder holding the per form factor reports.
+    value: ${{ steps.lighthouse.outputs.REPORT_PATH }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install dependencies
+      shell: bash
+      # The bundle in dist/ leaves playwright external, so it needs this
+      # install to find the Chromium path. @lhci/cli is not installed here:
+      # it runs through npx, which keeps this install small.
+      run: |
+        cd "$ACTION_PATH"
+        yarn install --frozen-lockfile --production --non-interactive
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+
+    # The same Playwright version accessibility/axe-check locks, so one
+    # browser binary serves both actions.
+    - name: Install Chromium
+      shell: bash
+      # Skip the multi-minute download when the audit step is about to reject
+      # the inputs anyway. Checked in the shell, not an `if:`, so a value of
+      # only whitespace counts as empty too.
+      run: |
+        if [ -z "${ROUTES//[[:space:]]/}" ] || [ -z "${BASE_URL//[[:space:]]/}" ]; then
+          echo "ROUTES or BASE_URL is empty, skipping the Chromium install"
+          exit 0
+        fi
+        cd "$ACTION_PATH"
+        npx --yes playwright install --with-deps chromium
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        ROUTES: ${{ inputs.ROUTES }}
+        BASE_URL: ${{ inputs.BASE_URL }}
+
+    - name: Lighthouse audit
+      id: lighthouse
+      shell: bash
+      run: node "$ACTION_PATH/dist/index.js"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        BASE_URL: ${{ inputs.BASE_URL }}
+        ROUTES: ${{ inputs.ROUTES }}
+        FORM_FACTORS: ${{ inputs.FORM_FACTORS }}
+        MIN_PERFORMANCE: ${{ inputs.MIN_PERFORMANCE }}
+        MIN_ACCESSIBILITY: ${{ inputs.MIN_ACCESSIBILITY }}
+        MIN_BEST_PRACTICES: ${{ inputs.MIN_BEST_PRACTICES }}
+        MIN_SEO: ${{ inputs.MIN_SEO }}
+        RUNS: ${{ inputs.RUNS }}
+        AGGREGATION: ${{ inputs.AGGREGATION }}
+        CHROME_FLAGS: ${{ inputs.CHROME_FLAGS }}
+        LHCI_VERSION: ${{ inputs.LHCI_VERSION }}
+        RESULTS_DIR: ${{ inputs.RESULTS_DIR }}
+
+    # Keep this step last. Later tickets add summary, artifact and comment
+    # steps above it, so the job goes red only after those have run.
+    - name: Fail on assertion
+      if: ${{ always() }}
+      shell: bash
+      run: |
+        if [ -n "$ASSERTION_FAILURES" ] && [ "${FAIL_ON_ASSERTION,,}" != "false" ]; then
+          first="${ASSERTION_FAILURES%%$'\n'*}"
+          printf '::error title=Lighthouse score under floor::%s\n' "$first"
+          printf '%s\n' "$ASSERTION_FAILURES"
+          exit 1
+        fi
+      env:
+        ASSERTION_FAILURES: ${{ steps.lighthouse.outputs.ASSERTION_FAILURES }}
+        FAIL_ON_ASSERTION: ${{ inputs.FAIL_ON_ASSERTION }}

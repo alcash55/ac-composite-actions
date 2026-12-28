@@ -34,6 +34,7 @@ jobs:
           - { dir: security/bitwarden-secrets, pm: yarn }
           - { dir: markdown-checks/spellcheck, pm: yarn }
           - { dir: accessibility/axe-check, pm: yarn }
+          - { dir: lighthouse, pm: yarn }
           - { dir: format-message, pm: yarn }
           - { dir: notifications, pm: bun }
           - { dir: ats-check, pm: yarn }
@@ -108,6 +109,7 @@ jobs:
           - { dir: ats-check, pm: yarn }
           - { dir: format-message, pm: yarn }
           - { dir: accessibility/axe-check, pm: yarn }
+          - { dir: lighthouse, pm: yarn }
           - { dir: notifications, pm: bun }
 
     steps:
