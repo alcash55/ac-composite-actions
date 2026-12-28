@@ -259,11 +259,15 @@ runs:
       # upload-artifact follows symlinks, and PR code can put one in the folder
       # that points at any file on the runner. lhci writes none itself.
       run: |
-        if [ -L "$REPORT_PATH" ]; then
-          echo "::error::RESULTS_DIR is a symlink, so the reports are not uploaded"
-          exit 1
+        if [ -e "$REPORT_PATH" ]; then
+          # Any parent folder can be the link, so compare the whole path.
+          expected="$(realpath -- "$GITHUB_WORKSPACE")${REPORT_PATH#"$GITHUB_WORKSPACE"}"
+          if [ "$(realpath -- "$REPORT_PATH")" != "$expected" ]; then
+            echo "::error::RESULTS_DIR goes through a symlink, so the reports are not uploaded"
+            exit 1
+          fi
+          find "$REPORT_PATH" -type l -delete
         fi
-        if [ -d "$REPORT_PATH" ]; then find "$REPORT_PATH" -type l -delete; fi
         hash=$(printf '%s\0' "$JOB_INDEX" "$WORKING_DIRECTORY" "$BASE_URL" "$SERVER_COMMAND" "$ROUTES" "$FORM_FACTORS" "$RESULTS_DIR" "$COMMENT_KEY" | sha256sum | cut -c1-8)
         # Artifact names reject slashes, colons and the like.
         key=$(printf '%s' "$COMMENT_KEY" | tr -c 'A-Za-z0-9' '-')

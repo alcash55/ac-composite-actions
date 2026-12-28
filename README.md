@@ -937,6 +937,12 @@ comment. `pull_request_target` runs with write access, so use it only if you und
 exposes. Under that trigger, never let `lighthouse` build or serve a fork's code: `BUILD_COMMAND` and
 `SERVER_COMMAND` run it in a job that holds a write token.
 
+If you call `lighthouse` from your own job, set `persist-credentials: false` on `actions/checkout`, so
+the build cannot read the token from `.git`.
+
+A later run updates a comment only if a bot, or an owner, member or collaborator of the repo, wrote
+it. If `GH_TOKEN` belongs to anyone else, each run posts a new comment.
+
 The reusable workflows differ: `resume-analysis.yml` keeps its single combined spelling comment and
 turns the spellcheck comment off, and posts only the ATS comment on top. `accessibility-analysis.yml`
 comments through axe-check, and `lighthouse-analysis.yml`

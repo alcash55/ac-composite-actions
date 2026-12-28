@@ -62,16 +62,31 @@ describe('action.yml report artifact', () => {
     writeFileSync(join(reports, 'mobile', 'report.json'), '{}');
     writeFileSync(join(root, 'outside'), 'keep');
     symlinkSync(join(root, 'outside'), join(reports, 'mobile', 'leak'));
-    nameFor({ REPORT_PATH: reports });
+    nameFor({ GITHUB_WORKSPACE: root, REPORT_PATH: reports });
     expect(existsSync(join(reports, 'mobile', 'leak'))).toBe(false);
     expect(existsSync(join(reports, 'mobile', 'report.json'))).toBe(true);
     expect(readFileSync(join(root, 'outside'), 'utf-8')).toBe('keep');
+  });
 
-    symlinkSync(reports, join(root, 'linked'));
+  it.each(['linked', 'parent/results'])('refuses to upload %s, which goes through a symlink', (path) => {
+    const root = mkdtempSync(join(tmpdir(), 'lh-links-'));
+    mkdirSync(join(root, 'real', 'results'), { recursive: true });
+    symlinkSync(join(root, 'real', 'results'), join(root, 'linked'));
+    symlinkSync(join(root, 'real'), join(root, 'parent'));
     const r = spawnSync('bash', ['-eo', 'pipefail', '-c', naming.run], {
-      env: { PATH: process.env.PATH, GITHUB_OUTPUT: join(root, 'out'), REPORT_PATH: join(root, 'linked') },
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: join(root, 'out'), GITHUB_WORKSPACE: root, REPORT_PATH: join(root, path) },
+      encoding: 'utf-8',
     });
-    expect(r.status).toBe(1);
+    expect(r.status, r.stdout + r.stderr).toBe(1);
+    expect(r.stdout).toContain('goes through a symlink');
+  });
+
+  it('uploads from a workspace that is itself reached through a symlink', () => {
+    const root = mkdtempSync(join(tmpdir(), 'lh-links-'));
+    mkdirSync(join(root, 'ws', 'results'), { recursive: true });
+    symlinkSync(join(root, 'ws'), join(root, 'ws-link'));
+    const ws = join(root, 'ws-link');
+    expect(nameFor({ GITHUB_WORKSPACE: ws, REPORT_PATH: join(ws, 'results') })).toMatch(/^lighthouse-/);
   });
 
   it('puts a safe form of COMMENT_KEY in the name', () => {
