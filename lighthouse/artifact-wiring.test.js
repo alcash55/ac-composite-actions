@@ -54,4 +54,9 @@ describe('action.yml report artifact', () => {
       expect(nameFor({ ...base, ...other }), JSON.stringify(other)).not.toBe(nameFor(base));
     }
   });
+
+  it('puts a safe form of COMMENT_KEY in the name', () => {
+    expect(nameFor({ COMMENT_KEY: 'Admin: app/v2' })).toMatch(/^lighthouse-audit-2-Admin--app-v2-[0-9a-f]{8}$/);
+    expect(nameFor({ COMMENT_KEY: 'a/b' })).not.toBe(nameFor({ COMMENT_KEY: 'a b' }));
+  });
 });

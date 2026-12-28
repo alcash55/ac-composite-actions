@@ -10,6 +10,10 @@ description: >
   Point it at a running site with BASE_URL, or let it build (BUILD_COMMAND)
   and serve (SERVER_COMMAND) the site itself. The action installs no
   toolchain for those commands: set up bun, node and any build env first.
+  On a pull request the results below a floor go in one comment, updated in
+  place and removed when clean. Its marker is `lighthouse`, plus the
+  COMMENT_KEY suffix, so it never collides with `axe`, `spellcheck` or `ats`.
+  The job needs `pull-requests: write` for it.
 
 inputs:
   BASE_URL:
@@ -97,6 +101,28 @@ inputs:
     description: Days GitHub keeps the report artifact.
     required: false
     default: "7"
+  GH_TOKEN:
+    description: Token for the PR comment. Empty uses the job's GITHUB_TOKEN.
+    required: false
+    default: ""
+  GITHUB_ORG:
+    description: <github owner>/<github repo> to comment on. Empty uses the repository running the workflow.
+    required: false
+    default: ""
+  PR_NUMBER:
+    description: Pull request to comment on. Empty uses the PR that triggered the workflow.
+    required: false
+    default: ""
+  COMMENT_KEY:
+    description: >
+      Tells apart several runs on one PR. Appended to the `lighthouse` comment
+      marker and to the artifact name, so each run keeps its own.
+    required: false
+    default: ""
+  COMMENT_ON_PR:
+    description: Set to 'false' to turn off the PR comment.
+    required: false
+    default: "true"
   FAIL_ON_ASSERTION:
     description: Fail the job when any score is under its floor. "false" reports without failing. An lhci error always fails.
     required: false
@@ -207,8 +233,10 @@ runs:
       if: ${{ always() && inputs.UPLOAD_ARTIFACT != 'false' && steps.lighthouse.outputs.REPORT_PATH != '' }}
       shell: bash
       run: |
-        hash=$(printf '%s\0' "$JOB_INDEX" "$WORKING_DIRECTORY" "$BASE_URL" "$SERVER_COMMAND" "$ROUTES" "$FORM_FACTORS" "$RESULTS_DIR" | sha256sum | cut -c1-8)
-        echo "NAME=lighthouse-$GITHUB_JOB-$GITHUB_RUN_ATTEMPT-$hash" >> "$GITHUB_OUTPUT"
+        hash=$(printf '%s\0' "$JOB_INDEX" "$WORKING_DIRECTORY" "$BASE_URL" "$SERVER_COMMAND" "$ROUTES" "$FORM_FACTORS" "$RESULTS_DIR" "$COMMENT_KEY" | sha256sum | cut -c1-8)
+        # Artifact names reject slashes, colons and the like.
+        key=$(printf '%s' "$COMMENT_KEY" | tr -c 'A-Za-z0-9' '-')
+        echo "NAME=lighthouse-$GITHUB_JOB-$GITHUB_RUN_ATTEMPT-${key:+$key-}$hash" >> "$GITHUB_OUTPUT"
       env:
         JOB_INDEX: ${{ strategy.job-index }}
         WORKING_DIRECTORY: ${{ inputs.WORKING_DIRECTORY }}
@@ -217,6 +245,7 @@ runs:
         ROUTES: ${{ inputs.ROUTES }}
         FORM_FACTORS: ${{ inputs.FORM_FACTORS }}
         RESULTS_DIR: ${{ inputs.RESULTS_DIR }}
+        COMMENT_KEY: ${{ inputs.COMMENT_KEY }}
 
     # include-hidden-files: the default RESULTS_DIR starts with a dot, which
     # upload-artifact skips otherwise.
@@ -228,6 +257,21 @@ runs:
         path: ${{ steps.lighthouse.outputs.REPORT_PATH }}
         include-hidden-files: true
         retention-days: ${{ inputs.ARTIFACT_RETENTION_DAYS }}
+
+    # Missed floors leave the audit step green, so they get the comment. An lhci
+    # error fails it, and partial or empty results must not clear an old comment.
+    - name: Comment on the pull request
+      id: comment
+      if: ${{ !cancelled() && steps.lighthouse.outcome == 'success' }}
+      uses: alcash55/ac-composite-actions/notifications/pr-comment@main
+      with:
+        KIND: lighthouse
+        DATA: ${{ steps.lighthouse.outputs.LIGHTHOUSE_RESULTS }}
+        COMMENT_KEY: ${{ inputs.COMMENT_KEY }}
+        COMMENT_ON_PR: ${{ inputs.COMMENT_ON_PR }}
+        GH_TOKEN: ${{ inputs.GH_TOKEN }}
+        GITHUB_ORG: ${{ inputs.GITHUB_ORG }}
+        PR_NUMBER: ${{ inputs.PR_NUMBER }}
 
     # Keep this step last, so the job goes red only after the steps above it
     # have published the results.
