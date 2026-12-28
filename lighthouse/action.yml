@@ -10,8 +10,8 @@ description: >
   Point it at a running site with BASE_URL, or let it build (BUILD_COMMAND)
   and serve (SERVER_COMMAND) the site itself. The action installs no
   toolchain for those commands: set up bun, node and any build env first.
-  On a pull request the results below a floor go in one comment, updated in
-  place and removed when clean. Its marker is `lighthouse`, plus the
+  When any score on a pull request is below its floor, one comment lists every
+  result. It is updated in place and removed when clean. Its marker is `lighthouse`, plus the
   COMMENT_KEY suffix, so it never collides with `axe`, `spellcheck` or `ats`.
   The job needs `pull-requests: write` for it.
 
