@@ -58,7 +58,28 @@ const DARK_ONLY_HTML = `<!doctype html>
   </body>
 </html>`;
 
-const PAGES = { '/target-size': TARGET_SIZE_HTML, '/dark-only': DARK_ONLY_HTML };
+// Starts low contrast and turns readable after 3 s, past the 500 ms of quiet
+// that network idle already waits for. The data attribute is what WAIT_FOR
+// watches, set once the text has its final color.
+const FADING_HTML = `<!doctype html>
+<html lang="en">
+  <head><title>fading fixture</title></head>
+  <body style="background:#fff">
+    <main>
+      <h1>fading fixture</h1>
+      <p id="text" style="color:#ddd">This paragraph fades in.</p>
+    </main>
+    <script>
+      setTimeout(() => {
+        const text = document.getElementById('text');
+        text.style.color = '#222';
+        text.dataset.ready = '1';
+      }, 3000);
+    </script>
+  </body>
+</html>`;
+
+const PAGES = { '/target-size': TARGET_SIZE_HTML, '/dark-only': DARK_ONLY_HTML, '/fading': FADING_HTML };
 
 describe('runAxeSelfDriven (real browser)', () => {
   let server;
@@ -129,5 +150,46 @@ describe('runAxeSelfDriven (real browser)', () => {
     }
 
     expect(sizes).toEqual([{ width: 390, height: 844 }]);
+  }, 30000);
+
+  it('scans after WAIT_FOR is true, not mid-fade', async () => {
+    const ids = async (waitFor) =>
+      (await runAxeSelfDriven(baseUrl, ['/fading'], DEFAULT_TAGS, { waitFor }))[0].violations.map((v) => v.id);
+
+    expect(await ids(''), 'without WAIT_FOR').toEqual(['color-contrast']);
+    expect(await ids('document.querySelector("#text").dataset.ready === "1"'), 'with WAIT_FOR').toEqual([]);
+  }, 30000);
+
+  it('blocks requests to a second origin and keeps the BASE_URL origin', async () => {
+    const hits = { external: 0, local: 0 };
+    const listen = (handler) =>
+      new Promise((resolve) => {
+        const s = createServer(handler);
+        s.listen(0, '127.0.0.1', () => resolve(s));
+      });
+    const external = await listen((req, res) => {
+      hits.external += 1;
+      res.end('');
+    });
+    const app = await listen((req, res) => {
+      if (req.url === '/local.js') {
+        hits.local += 1;
+        return res.end('');
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html lang="en"><head><title>t</title>
+        <script src="/local.js"></script>
+        <script src="http://127.0.0.1:${external.address().port}/ext.js"></script>
+        </head><body><main><h1>t</h1></main></body></html>`);
+    });
+
+    try {
+      await runAxeSelfDriven(`http://127.0.0.1:${app.address().port}`, ['/'], DEFAULT_TAGS, { blockExternal: true });
+    } finally {
+      app.close();
+      external.close();
+    }
+
+    expect(hits, 'requests that reached each server').toEqual({ external: 0, local: 1 });
   }, 30000);
 });

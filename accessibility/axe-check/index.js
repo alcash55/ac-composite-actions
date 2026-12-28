@@ -63,7 +63,8 @@ export function parseColorSchemes(value = "") {
  * whole point of this action is to fail loudly when it cannot check
  * anything, not to report a clean run that never ran.
  * @returns {{ resultsPath: string|null, baseUrl: string|null, routes: string[], tags: string[],
- *   viewports: { name: string, width: number, height: number }[], colorSchemes: string[], retries: number }}
+ *   viewports: { name: string, width: number, height: number }[], colorSchemes: string[], retries: number,
+ *   waitFor: string, blockExternal: boolean }}
  */
 export function readConfig(env = process.env) {
   const resultsPath = env.RESULTS_PATH || null;
@@ -89,7 +90,25 @@ export function readConfig(env = process.env) {
     throw new Error(`RETRIES: "${retries}" is not a non-negative integer`);
   }
 
-  return { resultsPath, baseUrl, routes, tags, viewports, colorSchemes, retries: Number(retries) };
+  // Page code. It only ever goes to page.waitForFunction as a string.
+  const waitFor = (env.WAIT_FOR || "").trim();
+
+  const blockExternal = env.BLOCK_EXTERNAL || "false";
+  if (blockExternal !== "true" && blockExternal !== "false") {
+    throw new Error(`BLOCK_EXTERNAL: "${blockExternal}" is not "true" or "false"`);
+  }
+
+  return {
+    resultsPath,
+    baseUrl,
+    routes,
+    tags,
+    viewports,
+    colorSchemes,
+    retries: Number(retries),
+    waitFor,
+    blockExternal: blockExternal === "true",
+  };
 }
 
 /**
@@ -163,6 +182,38 @@ export async function gotoSettled(page, url) {
 }
 
 /**
+ * Aborts every request and web socket leaving `origin`, so a scan cannot pass
+ * on something the runner can reach but the next one cannot. Playwright does
+ * not route the hops of a redirect, so those still go out.
+ * @param {import("playwright").BrowserContext} context
+ * @param {string} origin
+ * @returns {Promise<() => number>} how many were blocked so far
+ */
+async function blockOtherOrigins(context, origin) {
+  let blocked = 0;
+
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.protocol === "data:" || url.protocol === "blob:" || url.origin === origin) {
+      return route.continue();
+    }
+    blocked += 1;
+    return route.abort();
+  });
+
+  // context.route does not see web sockets. ws: and wss: match http: and https:.
+  await context.routeWebSocket(
+    (url) => url.origin.replace(/^ws/, "http") !== origin,
+    (socket) => {
+      blocked += 1;
+      socket.close();
+    }
+  );
+
+  return () => blocked;
+}
+
+/**
  * Drives its own browser to run @axe-core/playwright per route. This is the
  * path for a repo with no e2e infrastructure of its own — a repo already
  * running Playwright (e.g. against a `vite preview` build) should prefer
@@ -181,13 +232,15 @@ export async function gotoSettled(page, url) {
  * @param {{ name: string, width: number, height: number }[]} [options.viewports] - empty keeps Playwright's 1280x720
  * @param {string[]} [options.colorSchemes]
  * @param {number} [options.retries] - extra attempts for a check that threw. Violations are a result, never retried.
+ * @param {string} [options.waitFor] - expression the page must make truthy before the scan
+ * @param {boolean} [options.blockExternal] - abort requests to origins other than baseUrl's
  * @returns {Promise<{ route: string, violations: object[], variant?: string }[]>}
  */
 export async function runAxeSelfDriven(
   baseUrl,
   routes,
   tags,
-  { viewports = [], colorSchemes = ["light"], retries = 0 } = {}
+  { viewports = [], colorSchemes = ["light"], retries = 0, waitFor = "", blockExternal = false } = {}
 ) {
   const { chromium } = await import("playwright");
   const { default: AxeBuilder } = await import("@axe-core/playwright");
@@ -202,7 +255,10 @@ export async function runAxeSelfDriven(
     }
   };
 
-  const scan = async ({ route, contextOptions, variant }) => {
+  const origin = blockExternal ? new URL(baseUrl).origin : null;
+
+  const scan = async (check) => {
+    const { route, contextOptions, variant } = check;
     if (!browser?.isConnected()) {
       await closeQuietly(browser, "browser");
       browser = await chromium.launch();
@@ -215,18 +271,37 @@ export async function runAxeSelfDriven(
     // ("Please use browser.newContext()"). That implicit context only
     // allows one page. A context per check also means none inherits
     // cookies or storage a previous one's page set.
-    const context = await browser.newContext(contextOptions);
+    const context = await browser.newContext({
+      ...contextOptions,
+      // Requests a service worker makes never reach context.route.
+      ...(blockExternal && { serviceWorkers: "block" }),
+    });
+    let blockedCount;
     let entry;
 
     try {
+      if (blockExternal) {
+        blockedCount = await blockOtherOrigins(context, origin);
+      }
       const page = await context.newPage();
       await gotoSettled(page, new URL(route, baseUrl).toString());
+      if (waitFor) {
+        try {
+          await page.waitForFunction(waitFor);
+        } catch (e) {
+          throw new Error(`WAIT_FOR \`${waitFor}\` failed: ${e.message}`, { cause: e });
+        }
+      }
       const results = await new AxeBuilder({ page }).withTags(tags).analyze();
       entry = { route, ...(variant && { variant }), violations: results.violations };
     } catch (e) {
       // A dead context often fails to close too.
       await closeQuietly(context, "context");
       throw e;
+    } finally {
+      if (blockedCount) {
+        core.info(`Blocked ${blockedCount()} external request(s) for ${labelOf(check)}`);
+      }
     }
 
     await context.close();

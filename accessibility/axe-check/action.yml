@@ -60,6 +60,21 @@ inputs:
       integer.
     required: false
     default: "1"
+  WAIT_FOR:
+    description: >
+      A JavaScript expression for self-driven mode. After each navigation the
+      scan waits until it is truthy in the page, for example until a fade-in
+      has finished. It runs in the page, never on the runner. A timeout fails
+      the check, and RETRIES applies.
+    required: false
+    default: ""
+  BLOCK_EXTERNAL:
+    description: >
+      "true" aborts, in self-driven mode, every request and web socket to an
+      origin other than BASE_URL's, and blocks service workers. The log counts
+      the blocked requests per check.
+    required: false
+    default: "false"
   GH_TOKEN:
     description: Token that can write PR comments. Defaults to the job's GITHUB_TOKEN.
     required: false
@@ -169,6 +184,8 @@ runs:
         VIEWPORTS: ${{ inputs.VIEWPORTS }}
         COLOR_SCHEMES: ${{ inputs.COLOR_SCHEMES }}
         RETRIES: ${{ inputs.RETRIES }}
+        WAIT_FOR: ${{ inputs.WAIT_FOR }}
+        BLOCK_EXTERNAL: ${{ inputs.BLOCK_EXTERNAL }}
 
     # Own marker (`axe`), so this comment never collides with the spellcheck or ATS
     # comment on the same PR.

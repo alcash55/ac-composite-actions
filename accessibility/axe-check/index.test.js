@@ -28,10 +28,13 @@ const mockAnalyze = vi.fn();
 const mockPage = {
   goto: vi.fn(),
   waitForLoadState: vi.fn(),
+  waitForFunction: vi.fn(),
 };
 const mockContext = {
   newPage: vi.fn(() => mockPage),
   close: vi.fn(),
+  route: vi.fn(),
+  routeWebSocket: vi.fn(),
 };
 const mockBrowser = {
   newContext: vi.fn(() => mockContext),
@@ -402,6 +405,122 @@ describe('RETRIES', () => {
   });
 });
 
+describe('WAIT_FOR', () => {
+  const expression = 'document.querySelector("#ready") !== null';
+  const scan = (options) => runAxeSelfDriven('https://example.com', ['/a', '/b'], ['wcag2a'], options);
+
+  it('waits for the expression after navigation and before analyze, on every check', async () => {
+    const calls = [];
+    mockPage.goto.mockImplementation(async () => calls.push('goto'));
+    mockPage.waitForFunction.mockImplementation(async (text) => calls.push(`wait ${text}`));
+    mockAnalyze.mockImplementation(async () => (calls.push('analyze'), { violations: [] }));
+
+    await scan({ waitFor: expression });
+
+    const one = ['goto', `wait ${expression}`, 'analyze'];
+    expect(calls).toEqual([...one, ...one]);
+    mockPage.goto.mockReset();
+    mockPage.waitForFunction.mockReset();
+  });
+
+  it('does not wait when empty', async () => {
+    await scan({});
+    expect(mockPage.waitForFunction).not.toHaveBeenCalled();
+  });
+
+  it('retries a timeout and names the expression when it gives up', async () => {
+    mockPage.waitForFunction.mockRejectedValue(new Error('Timeout 30000ms exceeded'));
+
+    await expect(scan({ waitFor: expression, retries: 1 })).rejects.toThrow(
+      `Route /a failed after 2 attempt(s): WAIT_FOR \`${expression}\` failed: Timeout 30000ms exceeded`
+    );
+    expect(mockAnalyze).not.toHaveBeenCalled();
+    mockPage.waitForFunction.mockReset();
+  });
+
+  it('never evaluates the expression in Node', () => {
+    globalThis.waitForRanInNode = false;
+    const config = readConfig({ RESULTS_PATH: 'x.json', WAIT_FOR: 'globalThis.waitForRanInNode = true' });
+    expect(config.waitFor).toBe('globalThis.waitForRanInNode = true');
+    expect(globalThis.waitForRanInNode).toBe(false);
+  });
+});
+
+describe('BLOCK_EXTERNAL', () => {
+  const BASE = 'https://example.com/app/';
+
+  // Runs one check and feeds `urls` through the registered route handler
+  // while the page is being analyzed.
+  async function decisions(urls, options = { blockExternal: true }) {
+    const outcome = {};
+    mockAnalyze.mockImplementationOnce(async () => {
+      const handler = mockContext.route.mock.calls[0]?.[1];
+      for (const url of urls) {
+        await handler?.({
+          request: () => ({ url: () => url }),
+          continue: async () => (outcome[url] = 'continue'),
+          abort: async () => (outcome[url] = 'abort'),
+        });
+      }
+      return { violations: [] };
+    });
+    await runAxeSelfDriven(BASE, ['/a'], ['wcag2a'], options);
+    return outcome;
+  }
+
+  it('allows the BASE_URL origin, data: and blob:, and aborts every other origin', async () => {
+    await expect(
+      decisions([
+        'https://example.com/main.js',
+        'data:image/png;base64,AAAA',
+        'blob:https://other.test/uuid',
+        'https://cdn.other.test/x.js',
+        'http://example.com/insecure.js',
+        'https://example.com:8443/port.js',
+      ])
+    ).resolves.toEqual({
+      'https://example.com/main.js': 'continue',
+      'data:image/png;base64,AAAA': 'continue',
+      'blob:https://other.test/uuid': 'continue',
+      'https://cdn.other.test/x.js': 'abort',
+      'http://example.com/insecure.js': 'abort',
+      'https://example.com:8443/port.js': 'abort',
+    });
+    expect(core.info).toHaveBeenCalledWith('Blocked 3 external request(s) for /a');
+  });
+
+  it('closes web sockets to other origins only, and blocks service workers', async () => {
+    await decisions([]);
+    const [matches, handler] = mockContext.routeWebSocket.mock.calls[0];
+    expect(matches(new URL('wss://example.com/hmr'))).toBe(false);
+    expect(matches(new URL('ws://localhost:4000/socket'))).toBe(true);
+    const ws = { close: vi.fn() };
+    handler(ws);
+    expect(ws.close).toHaveBeenCalledOnce();
+    expect(mockBrowser.newContext).toHaveBeenCalledWith({ colorScheme: 'light', serviceWorkers: 'block' });
+  });
+
+  it('routes nothing when off', async () => {
+    await decisions([], {});
+    expect(mockContext.route).not.toHaveBeenCalled();
+    expect(mockContext.routeWebSocket).not.toHaveBeenCalled();
+    expect(mockBrowser.newContext).toHaveBeenCalledWith({ colorScheme: 'light' });
+  });
+
+  it.each([
+    [undefined, false],
+    ['', false],
+    ['false', false],
+    ['true', true],
+  ])('reads %j as %s', (value, expected) => {
+    expect(readConfig({ RESULTS_PATH: 'x.json', BLOCK_EXTERNAL: value }).blockExternal).toBe(expected);
+  });
+
+  it.each(['yes', '1', 'True'])('rejects %j', (value) => {
+    expect(() => readConfig({ RESULTS_PATH: 'x.json', BLOCK_EXTERNAL: value })).toThrow(`BLOCK_EXTERNAL: "${value}"`);
+  });
+});
+
 describe('parseViewports', () => {
   it('parses space delimited name=WIDTHxHEIGHT pairs', () => {
     expect(parseViewports(' phone=390x844  desktop=1366x800 ')).toEqual([
@@ -510,6 +629,8 @@ describe('action.yml forwards the self-driven inputs', () => {
     ['VIEWPORTS', ''],
     ['COLOR_SCHEMES', 'light'],
     ['RETRIES', '1'],
+    ['WAIT_FOR', ''],
+    ['BLOCK_EXTERNAL', 'false'],
   ])('%s is declared with default %j and passed through env', (name, value) => {
     expect(doc.inputs[name]?.default, `inputs.${name}.default`).toBe(value);
     expect(step.env[name]).toBe(`\${{ inputs.${name} }}`);
