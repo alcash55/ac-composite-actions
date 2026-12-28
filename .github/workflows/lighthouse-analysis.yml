@@ -1,0 +1,201 @@
+# Runs the lighthouse action as a whole job. A missed floor fails the job from
+# inside the action, which also uploads the reports and comments on the PR.
+#
+# Toolchain setup is not solved here. The action leaves bun, node and build env
+# to its caller, and a caller of a reusable workflow has no step inside this job
+# to set them up. A BUILD_COMMAND or SERVER_COMMAND that needs more than the
+# runner image ships has to call the lighthouse action directly.
+name: Lighthouse Analysis
+on:
+  workflow_call:
+    inputs:
+      BASE_URL:
+        description: >
+          URL of a site that is already running and reachable from this job's
+          runner. A server started in a different job is not. Required when
+          SERVER_COMMAND is empty, ignored when it is set.
+        required: false
+        type: string
+        default: ""
+      ROUTES:
+        description: Space delimited paths to audit, each resolved against BASE_URL.
+        required: true
+        type: string
+      FORM_FACTORS:
+        description: Space delimited form factors, "mobile" and/or "desktop". Each runs with the same assertions.
+        required: false
+        type: string
+        default: "mobile desktop"
+      MIN_PERFORMANCE:
+        description: Performance floor from 0 to 1. A score under it fails.
+        required: false
+        type: string
+        default: "0.9"
+      MIN_ACCESSIBILITY:
+        description: Accessibility floor from 0 to 1.
+        required: false
+        type: string
+        default: "0.9"
+      MIN_BEST_PRACTICES:
+        description: Best-practices floor from 0 to 1.
+        required: false
+        type: string
+        default: "0.9"
+      MIN_SEO:
+        description: SEO floor from 0 to 1.
+        required: false
+        type: string
+        default: "0.9"
+      RUNS:
+        description: Lighthouse runs per URL and form factor. One run on a shared runner swings several points, so the aggregate is asserted.
+        required: false
+        type: string
+        default: "3"
+      AGGREGATION:
+        description: How runs combine, one of median-run, median, optimistic or pessimistic.
+        required: false
+        type: string
+        default: "median-run"
+      CHROME_FLAGS:
+        description: Flags passed to Chromium.
+        required: false
+        type: string
+        default: "--no-sandbox --headless=new"
+      LHCI_VERSION:
+        description: Version of @lhci/cli, fetched with npx outside this action's own install.
+        required: false
+        type: string
+        default: "0.15.1"
+      RESULTS_DIR:
+        description: Where lhci writes reports, one subfolder per form factor. Relative to the checkout.
+        required: false
+        type: string
+        default: ".lighthouseci/results"
+      WORKING_DIRECTORY:
+        description: Folder BUILD_COMMAND and SERVER_COMMAND run in, relative to the checkout.
+        required: false
+        type: string
+        default: "."
+      BUILD_COMMAND:
+        description: Command that builds the site, run first. A failure stops the action with the command's exit code. Empty skips it.
+        required: false
+        type: string
+        default: ""
+      SERVER_COMMAND:
+        description: >
+          Command that serves the site on 127.0.0.1:PORT and stays running, run as
+          "cd <WORKING_DIRECTORY> && <command>". lhci
+          starts it once per form factor and the action kills it afterward.
+        required: false
+        type: string
+        default: ""
+      SERVER_READY_PATTERN:
+        description: Regular expression, matched ignoring case, that the server prints when ready. Empty uses lhci's "listen|ready".
+        required: false
+        type: string
+        default: ""
+      SERVER_READY_TIMEOUT:
+        description: Milliseconds to wait for SERVER_READY_PATTERN before failing.
+        required: false
+        type: string
+        default: "60000"
+      PORT:
+        description: Port SERVER_COMMAND listens on. It does not set the server's port, so keep the two the same.
+        required: false
+        type: string
+        default: "4175"
+      UPLOAD_ARTIFACT:
+        description: Upload RESULTS_DIR as a workflow artifact, also when the check fails. False skips it.
+        required: false
+        type: boolean
+        default: true
+      ARTIFACT_RETENTION_DAYS:
+        description: Days GitHub keeps the report artifact.
+        required: false
+        type: string
+        default: "7"
+      GITHUB_ORG:
+        description: <github owner>/<github repo> to comment on. Empty uses the repository running the workflow.
+        required: false
+        type: string
+        default: ""
+      PR_NUMBER:
+        description: Pull request to comment on. Empty uses the PR that triggered the workflow.
+        required: false
+        type: string
+        default: ""
+      COMMENT_KEY:
+        description: >
+          Tells apart several runs on one PR. Appended to the `lighthouse` comment
+          marker and to the artifact name, so each run keeps its own.
+        required: false
+        type: string
+        default: ""
+      COMMENT_ON_PR:
+        description: False turns off the PR comment.
+        required: false
+        type: boolean
+        default: true
+      FAIL_ON_ASSERTION:
+        description: Fail the job when any score is under its floor. False reports without failing. An lhci error always fails.
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      GH_TOKEN:
+        description: Token for the PR comment. Unset uses the job's GITHUB_TOKEN.
+        required: false
+  workflow_dispatch:
+
+# The literal `lighthouse-analysis-` prefix is there because github.workflow
+# resolves to the caller's name in a reusable workflow, so an unprefixed group
+# can collide with the caller's own (issue #68). BASE_URL, WORKING_DIRECTORY and
+# COMMENT_KEY keep two calls for one PR apart (issue #77). ROUTES stays out:
+# GitHub rejects a group name of 400 characters or more, which a route list
+# reaches. See accessibility-analysis.yml for why each part goes through toJSON
+# and the PR number or ref comes last.
+concurrency:
+  group: ${{ format('lighthouse-analysis-{0}|{1}|{2}|{3}|{4}', toJSON(github.workflow), toJSON(inputs.BASE_URL), toJSON(inputs.WORKING_DIRECTORY), toJSON(inputs.COMMENT_KEY), github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: true
+
+# No `permissions:` block on purpose. The PR comment needs `pull-requests: write`,
+# and a reusable workflow that asks for more than its caller grants fails at
+# startup. The job inherits the caller's token: without the permission the
+# comment warns and the check is unchanged.
+
+jobs:
+  lighthouse:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Lighthouse check
+        uses: alcash55/ac-composite-actions/lighthouse@main
+        with:
+          BASE_URL: ${{ inputs.BASE_URL }}
+          ROUTES: ${{ inputs.ROUTES }}
+          FORM_FACTORS: ${{ inputs.FORM_FACTORS }}
+          MIN_PERFORMANCE: ${{ inputs.MIN_PERFORMANCE }}
+          MIN_ACCESSIBILITY: ${{ inputs.MIN_ACCESSIBILITY }}
+          MIN_BEST_PRACTICES: ${{ inputs.MIN_BEST_PRACTICES }}
+          MIN_SEO: ${{ inputs.MIN_SEO }}
+          RUNS: ${{ inputs.RUNS }}
+          AGGREGATION: ${{ inputs.AGGREGATION }}
+          CHROME_FLAGS: ${{ inputs.CHROME_FLAGS }}
+          LHCI_VERSION: ${{ inputs.LHCI_VERSION }}
+          RESULTS_DIR: ${{ inputs.RESULTS_DIR }}
+          WORKING_DIRECTORY: ${{ inputs.WORKING_DIRECTORY }}
+          BUILD_COMMAND: ${{ inputs.BUILD_COMMAND }}
+          SERVER_COMMAND: ${{ inputs.SERVER_COMMAND }}
+          SERVER_READY_PATTERN: ${{ inputs.SERVER_READY_PATTERN }}
+          SERVER_READY_TIMEOUT: ${{ inputs.SERVER_READY_TIMEOUT }}
+          PORT: ${{ inputs.PORT }}
+          UPLOAD_ARTIFACT: ${{ inputs.UPLOAD_ARTIFACT }}
+          ARTIFACT_RETENTION_DAYS: ${{ inputs.ARTIFACT_RETENTION_DAYS }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_ORG: ${{ inputs.GITHUB_ORG }}
+          PR_NUMBER: ${{ inputs.PR_NUMBER }}
+          COMMENT_KEY: ${{ inputs.COMMENT_KEY }}
+          COMMENT_ON_PR: ${{ inputs.COMMENT_ON_PR }}
+          FAIL_ON_ASSERTION: ${{ inputs.FAIL_ON_ASSERTION }}
