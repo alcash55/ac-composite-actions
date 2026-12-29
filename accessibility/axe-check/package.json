@@ -1,7 +1,7 @@
 {
   "name": "axe-check",
   "version": "1.0.0",
-  "description": "Run @axe-core/playwright's WCAG 2 A/AA ruleset against a consumer's own axe results or a running site",
+  "description": "Run @axe-core/playwright's WCAG 2.0, 2.1 and 2.2 A/AA ruleset against a consumer's own axe results or a running site",
   "main": "index.js",
   "type": "module",
   "scripts": {
@@ -20,13 +20,13 @@
   "homepage": "https://github.com/alcash55/ac-composite-actions#readme",
   "dependencies": {
     "@actions/core": "^3.0.1",
-    "@axe-core/playwright": "^4.13.0",
-    "playwright": "^1.63.0"
+    "@axe-core/playwright": "^4.14.0",
+    "playwright": "^1.66.1"
   },
   "devDependencies": {
-    "@types/node": "^26.5.1",
-    "esbuild": "0.25.0",
+    "@types/node": "^26.6.12",
+    "esbuild": "0.28.2",
     "vitest": "^2.1.9",
-    "yaml": "^2.5.0"
+    "yaml": "^2.9.1"
   }
 }

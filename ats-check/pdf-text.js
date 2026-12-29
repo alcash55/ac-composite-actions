@@ -55,9 +55,11 @@ const OTHER_HEADINGS = [
 const HEADINGS = new Set([...SUMMARY_HEADINGS, ...OTHER_HEADINGS]);
 
 // A job title is two or three plain words too, so a title line printed above
-// the name must not pass as one.
-const TITLE_WORDS =
-  /\b(engineer|developer|designer|manager|analyst|architect|consultant|specialist|director|intern|scientist|administrator)\b/i;
+// the name must not pass as one. Name rejection uses only the core words:
+// "Lead", "Owner" and "Coach" are also surnames.
+const CORE_TITLE_WORDS =
+  "engineer|developer|designer|manager|analyst|architect|consultant|specialist|director|intern|scientist|administrator";
+const TITLE_WORDS = new RegExp(`\\b(${CORE_TITLE_WORDS})\\b`, "i");
 
 const CONTACT = /@|https?:|www\.|\.(com|io|dev|net|org)\b|linkedin|github|\d/i;
 
@@ -173,7 +175,6 @@ function hasSection(text, names) {
 }
 export const hasEducationSection = (text) => hasSection(text, EDUCATION_HEADINGS);
 export const hasSkillsSection = (text) => hasSection(text, SKILLS_HEADINGS);
-export const hasExperienceHeading = (text) => sectionLines(text, EXPERIENCE_HEADINGS) !== null;
 
 const MONTH = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\.?";
 const DATE = `(?:\\d{1,2}\\s*[/.]\\s*\\d{4}|${MONTH}\\s+\\d{4}|\\d{4})`;
@@ -200,8 +201,10 @@ export function hasDateRange(line, now = Date.now()) {
   return start >= MIN_PLAUSIBLE_YEAR && end <= maxYear && start <= end;
 }
 
-const JOB_TITLE =
-  /\b(engineer|developer|designer|manager|analyst|architect|consultant|specialist|director|intern|scientist|administrator|coach|lead|officer|associate|assistant|technician|instructor|teacher|tutor|programmer|researcher|owner|founder)\b/i;
+const JOB_TITLE = new RegExp(
+  `\\b(${CORE_TITLE_WORDS}|coach|lead|officer|associate|assistant|technician|instructor|teacher|tutor|programmer|researcher|owner|founder)\\b`,
+  "i",
+);
 const BULLET = /^[-\u2022*\u2013\u00b7\u25aa>]\s/;
 
 function isTitleLine(line) {

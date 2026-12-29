@@ -21,7 +21,9 @@ describe("action.yml PR comment wiring", () => {
     const checkStep = steps.find((step) => step.id === "axe_check");
 
     expect(checkStep, "check step 'axe_check' is missing").toBeDefined();
-    expect(commentStep.with.DATA).toContain("steps.axe_check.outputs");
+    // By file only: the JSON can pass the 128 KiB one env var holds.
+    expect(commentStep.with.DATA_PATH).toBe("${{ steps.axe_check.outputs.AXE_VIOLATIONS_PATH }}");
+    expect(commentStep.with).not.toHaveProperty("DATA");
     expect(commentStep.if).toContain("steps.axe_check.outcome == 'success'");
   });
 

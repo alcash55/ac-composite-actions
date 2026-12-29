@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
 import { readFileSync, statSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 export function validateReport(report, run, pr, repository) {
   if (report.version !== 1 || String(report.runId) !== String(run.id)
@@ -52,4 +53,6 @@ export async function run(env = process.env) {
   core.setOutput('PR_NUMBER', String(report.prNumber));
 }
 
-if (process.env.NODE_ENV !== 'test') run().catch((error) => core.setFailed(error.message));
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead made the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) run().catch((error) => core.setFailed(error.message));

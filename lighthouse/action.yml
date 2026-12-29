@@ -1,0 +1,326 @@
+name: Lighthouse check
+description: >
+  Audits every route of a site with Lighthouse CI at each form
+  factor, asserts a floor for the performance, accessibility, best-practices
+  and seo categories, and reports the scores. Unlike accessibility/axe-check,
+  which only reports and leaves failing to the caller, this action fails the
+  job itself when a score is under its floor. The failure comes from the last
+  step, after every form factor has run and later steps (summary, comment)
+  have had their turn. Set FAIL_ON_ASSERTION to "false" to report only.
+  Point it at a running site with BASE_URL, or let it build (BUILD_COMMAND)
+  and serve (SERVER_COMMAND) the site itself. The action installs no
+  toolchain for those commands: set up bun, node and any build env first.
+  When any score on a pull request is below its floor, one comment lists every
+  result. It is updated in place and removed when clean. Its marker is `lighthouse`, plus the
+  COMMENT_KEY suffix, so it never collides with `axe`, `spellcheck` or `ats`.
+  The job needs `pull-requests: write` for it.
+
+inputs:
+  BASE_URL:
+    description: >
+      URL of a site that is already running and reachable from this job's
+      runner. A server started in a different job is not. Required when
+      SERVER_COMMAND is empty, ignored when it is set.
+    required: false
+    default: ""
+  ROUTES:
+    description: Space delimited paths to audit, each resolved against BASE_URL.
+    required: true
+  FORM_FACTORS:
+    description: Space delimited form factors, "mobile" and/or "desktop". Each runs with the same assertions.
+    required: false
+    default: "mobile desktop"
+  MIN_PERFORMANCE:
+    description: Performance floor from 0 to 1. A score under it fails.
+    required: false
+    default: "0.9"
+  MIN_ACCESSIBILITY:
+    description: Accessibility floor from 0 to 1.
+    required: false
+    default: "0.9"
+  MIN_BEST_PRACTICES:
+    description: Best-practices floor from 0 to 1.
+    required: false
+    default: "0.9"
+  MIN_SEO:
+    description: SEO floor from 0 to 1.
+    required: false
+    default: "0.9"
+  RUNS:
+    description: Lighthouse runs per URL and form factor. One run on a shared runner swings several points, so the aggregate is asserted.
+    required: false
+    default: "3"
+  AGGREGATION:
+    description: How runs combine, one of median-run, median, optimistic or pessimistic.
+    required: false
+    default: "median-run"
+  CHROME_FLAGS:
+    description: Flags passed to Chromium.
+    required: false
+    default: "--no-sandbox --headless=new"
+  LHCI_VERSION:
+    description: Version of @lhci/cli, fetched with npx outside this action's own install.
+    required: false
+    default: "0.15.1"
+  RESULTS_DIR:
+    description: Where lhci writes reports, one subfolder per form factor. Relative to the checkout.
+    required: false
+    default: ".lighthouseci/results"
+  WORKING_DIRECTORY:
+    description: Folder BUILD_COMMAND and SERVER_COMMAND run in, relative to the checkout.
+    required: false
+    default: "."
+  BUILD_COMMAND:
+    description: Command that builds the site, run first. A failure stops the action with the command's exit code. Empty skips it.
+    required: false
+    default: ""
+  SERVER_COMMAND:
+    description: >
+      Command that serves the site on 127.0.0.1:PORT and stays running, run as
+      "cd <WORKING_DIRECTORY> && <command>". lhci
+      starts it once per form factor and the action kills it afterward.
+    required: false
+    default: ""
+  SERVER_READY_PATTERN:
+    description: Regular expression, matched ignoring case, that the server prints when ready. Empty uses lhci's "listen|ready".
+    required: false
+    default: ""
+  SERVER_READY_TIMEOUT:
+    description: Milliseconds to wait for SERVER_READY_PATTERN before failing.
+    required: false
+    default: "60000"
+  PORT:
+    description: Port SERVER_COMMAND listens on. It does not set the server's port, so keep the two the same.
+    required: false
+    default: "4175"
+  UPLOAD_ARTIFACT:
+    description: Upload RESULTS_DIR as a workflow artifact, also when the check fails. "false" skips it.
+    required: false
+    default: "true"
+  ARTIFACT_RETENTION_DAYS:
+    description: Days GitHub keeps the report artifact.
+    required: false
+    default: "7"
+  GH_TOKEN:
+    description: Token for the PR comment. Empty uses the job's GITHUB_TOKEN.
+    required: false
+    default: ""
+  GITHUB_ORG:
+    description: <github owner>/<github repo> to comment on. Empty uses the repository running the workflow.
+    required: false
+    default: ""
+  PR_NUMBER:
+    description: Pull request to comment on. Empty uses the PR that triggered the workflow.
+    required: false
+    default: ""
+  COMMENT_KEY:
+    description: >
+      Tells apart several runs on one PR. Appended to the `lighthouse` comment
+      marker and to the artifact name, so each run keeps its own.
+    required: false
+    default: ""
+  COMMENT_ON_PR:
+    description: Set to 'false' to turn off the PR comment.
+    required: false
+    default: "true"
+  FAIL_ON_ASSERTION:
+    description: Fail the job when any score is under its floor. "false" reports without failing. An lhci error always fails.
+    required: false
+    default: "true"
+
+outputs:
+  LIGHTHOUSE_RESULTS:
+    description: >
+      JSON array with one { url, formFactor, scores, floors, passed } entry
+      per URL and form factor. Scores and floors run from 0 to 1. Always
+      valid JSON, "[]" when nothing ran. When lhci errors for one form factor,
+      the entries from the form factors that did score are still emitted, so
+      the array is partial rather than "[]" and the job fails.
+    value: ${{ steps.lighthouse.outputs.LIGHTHOUSE_RESULTS || '[]' }}
+  REPORT_PATH:
+    description: Absolute path of the folder holding the per form factor reports.
+    value: ${{ steps.lighthouse.outputs.REPORT_PATH }}
+
+runs:
+  using: composite
+  steps:
+    # First, so a bad input fails before the build and the Chromium download.
+    # The bundle needs no install to check inputs.
+    - name: Validate inputs
+      shell: bash
+      run: node "$ACTION_PATH/dist/index.js" --validate
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        BASE_URL: ${{ inputs.BASE_URL }}
+        ROUTES: ${{ inputs.ROUTES }}
+        FORM_FACTORS: ${{ inputs.FORM_FACTORS }}
+        MIN_PERFORMANCE: ${{ inputs.MIN_PERFORMANCE }}
+        MIN_ACCESSIBILITY: ${{ inputs.MIN_ACCESSIBILITY }}
+        MIN_BEST_PRACTICES: ${{ inputs.MIN_BEST_PRACTICES }}
+        MIN_SEO: ${{ inputs.MIN_SEO }}
+        RUNS: ${{ inputs.RUNS }}
+        AGGREGATION: ${{ inputs.AGGREGATION }}
+        CHROME_FLAGS: ${{ inputs.CHROME_FLAGS }}
+        LHCI_VERSION: ${{ inputs.LHCI_VERSION }}
+        RESULTS_DIR: ${{ inputs.RESULTS_DIR }}
+        WORKING_DIRECTORY: ${{ inputs.WORKING_DIRECTORY }}
+        SERVER_COMMAND: ${{ inputs.SERVER_COMMAND }}
+        SERVER_READY_PATTERN: ${{ inputs.SERVER_READY_PATTERN }}
+        SERVER_READY_TIMEOUT: ${{ inputs.SERVER_READY_TIMEOUT }}
+        PORT: ${{ inputs.PORT }}
+
+    - name: Build the site
+      shell: bash
+      run: |
+        if [ -z "${BUILD_COMMAND//[[:space:]]/}" ]; then exit 0; fi
+        if [ -n "${WORKING_DIRECTORY//[[:space:]]/}" ]; then cd "$WORKING_DIRECTORY"; fi
+        bash -eo pipefail -c "$BUILD_COMMAND"
+      env:
+        WORKING_DIRECTORY: ${{ inputs.WORKING_DIRECTORY }}
+        BUILD_COMMAND: ${{ inputs.BUILD_COMMAND }}
+
+    - name: Install dependencies
+      shell: bash
+      # The bundle in dist/ leaves playwright external, so it needs this
+      # install to find the Chromium path. @lhci/cli is not installed here:
+      # it runs through npx, which keeps this install small.
+      run: |
+        cd "$ACTION_PATH"
+        yarn install --frozen-lockfile --production --non-interactive
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+
+    # hashFiles only sees the caller's checkout, so the cache key takes the
+    # version from this action's own lockfile.
+    - name: Read the Playwright version
+      id: playwright
+      shell: bash
+      run: |
+        version=$(awk '/^playwright@/ { found = 1 } found && $1 == "version" { gsub(/"/, "", $2); print $2; exit }' "$ACTION_PATH/yarn.lock")
+        if [ -z "$version" ]; then
+          echo "::error::No playwright version found in $ACTION_PATH/yarn.lock"
+          exit 1
+        fi
+        echo "VERSION=$version" >> "$GITHUB_OUTPUT"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+
+    # Holds the browser only. The install below still runs, because the OS
+    # libraries are not in the cache.
+    - name: Cache Chromium
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.VERSION }}
+
+    # The same Playwright version accessibility/axe-check locks, so one
+    # browser binary serves both actions.
+    - name: Install Chromium
+      id: install_browser
+      shell: bash
+      run: |
+        cd "$ACTION_PATH"
+        npx --yes playwright install --with-deps chromium
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+
+    - name: Lighthouse audit
+      id: lighthouse
+      shell: bash
+      run: node "$ACTION_PATH/dist/index.js"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        BASE_URL: ${{ inputs.BASE_URL }}
+        ROUTES: ${{ inputs.ROUTES }}
+        FORM_FACTORS: ${{ inputs.FORM_FACTORS }}
+        MIN_PERFORMANCE: ${{ inputs.MIN_PERFORMANCE }}
+        MIN_ACCESSIBILITY: ${{ inputs.MIN_ACCESSIBILITY }}
+        MIN_BEST_PRACTICES: ${{ inputs.MIN_BEST_PRACTICES }}
+        MIN_SEO: ${{ inputs.MIN_SEO }}
+        RUNS: ${{ inputs.RUNS }}
+        AGGREGATION: ${{ inputs.AGGREGATION }}
+        CHROME_FLAGS: ${{ inputs.CHROME_FLAGS }}
+        LHCI_VERSION: ${{ inputs.LHCI_VERSION }}
+        RESULTS_DIR: ${{ inputs.RESULTS_DIR }}
+        WORKING_DIRECTORY: ${{ inputs.WORKING_DIRECTORY }}
+        SERVER_COMMAND: ${{ inputs.SERVER_COMMAND }}
+        SERVER_READY_PATTERN: ${{ inputs.SERVER_READY_PATTERN }}
+        SERVER_READY_TIMEOUT: ${{ inputs.SERVER_READY_TIMEOUT }}
+        PORT: ${{ inputs.PORT }}
+
+    # Upload names must be unique in a workflow run. The hash tells apart matrix
+    # legs and several calls, including two uses of one reusable workflow,
+    # where GITHUB_JOB is the same.
+    - name: Name the report artifact
+      id: artifact
+      if: ${{ always() && inputs.UPLOAD_ARTIFACT != 'false' && steps.lighthouse.outputs.REPORT_PATH != '' }}
+      shell: bash
+      # upload-artifact follows symlinks, and PR code can put one in the folder
+      # that points at any file on the runner. lhci writes none itself.
+      run: |
+        if [ -e "$REPORT_PATH" ]; then
+          # Any parent folder can be the link, so compare the whole path.
+          expected="$(realpath -- "$GITHUB_WORKSPACE")${REPORT_PATH#"$GITHUB_WORKSPACE"}"
+          if [ "$(realpath -- "$REPORT_PATH")" != "$expected" ]; then
+            echo "::error::RESULTS_DIR goes through a symlink, so the reports are not uploaded"
+            exit 1
+          fi
+          find "$REPORT_PATH" -type l -delete
+        fi
+        hash=$(printf '%s\0' "$JOB_INDEX" "$WORKING_DIRECTORY" "$BASE_URL" "$SERVER_COMMAND" "$ROUTES" "$FORM_FACTORS" "$RESULTS_DIR" "$COMMENT_KEY" | sha256sum | cut -c1-8)
+        # Artifact names reject slashes, colons and the like.
+        key=$(printf '%s' "$COMMENT_KEY" | tr -c 'A-Za-z0-9' '-')
+        echo "NAME=lighthouse-$GITHUB_JOB-$GITHUB_RUN_ATTEMPT-${key:+$key-}$hash" >> "$GITHUB_OUTPUT"
+      env:
+        REPORT_PATH: ${{ steps.lighthouse.outputs.REPORT_PATH }}
+        JOB_INDEX: ${{ strategy.job-index }}
+        WORKING_DIRECTORY: ${{ inputs.WORKING_DIRECTORY }}
+        BASE_URL: ${{ inputs.BASE_URL }}
+        SERVER_COMMAND: ${{ inputs.SERVER_COMMAND }}
+        ROUTES: ${{ inputs.ROUTES }}
+        FORM_FACTORS: ${{ inputs.FORM_FACTORS }}
+        RESULTS_DIR: ${{ inputs.RESULTS_DIR }}
+        COMMENT_KEY: ${{ inputs.COMMENT_KEY }}
+
+    # include-hidden-files: the default RESULTS_DIR starts with a dot, which
+    # upload-artifact skips otherwise.
+    - name: Upload the reports
+      if: ${{ always() && steps.artifact.outcome == 'success' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.artifact.outputs.NAME }}
+        path: ${{ steps.lighthouse.outputs.REPORT_PATH }}
+        include-hidden-files: true
+        retention-days: ${{ inputs.ARTIFACT_RETENTION_DAYS }}
+
+    # Missed floors leave the audit step green, so they get the comment. An lhci
+    # error fails it, and partial or empty results must not clear an old comment.
+    - name: Comment on the pull request
+      id: comment
+      if: ${{ !cancelled() && steps.lighthouse.outcome == 'success' }}
+      uses: alcash55/ac-composite-actions/notifications/pr-comment@main
+      with:
+        KIND: lighthouse
+        DATA: ${{ steps.lighthouse.outputs.LIGHTHOUSE_RESULTS }}
+        COMMENT_KEY: ${{ inputs.COMMENT_KEY }}
+        COMMENT_ON_PR: ${{ inputs.COMMENT_ON_PR }}
+        GH_TOKEN: ${{ inputs.GH_TOKEN }}
+        GITHUB_ORG: ${{ inputs.GITHUB_ORG }}
+        PR_NUMBER: ${{ inputs.PR_NUMBER }}
+
+    # Keep this step last, so the job goes red only after the steps above it
+    # have published the results.
+    - name: Fail on assertion
+      if: ${{ always() }}
+      shell: bash
+      run: |
+        if [ -n "$ASSERTION_FAILURES" ] && [ "${FAIL_ON_ASSERTION,,}" != "false" ]; then
+          first="${ASSERTION_FAILURES%%$'\n'*}"
+          printf '::error title=Lighthouse score under floor::%s\n' "$first"
+          printf '%s\n' "$ASSERTION_FAILURES"
+          exit 1
+        fi
+      env:
+        ASSERTION_FAILURES: ${{ steps.lighthouse.outputs.ASSERTION_FAILURES }}
+        FAIL_ON_ASSERTION: ${{ inputs.FAIL_ON_ASSERTION }}

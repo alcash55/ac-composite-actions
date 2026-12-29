@@ -68,9 +68,11 @@ runs:
     - name: Send Discord Message
       id: send_discord_msg
       if: ${{ inputs.MESSAGE_TYPE == 'discord' }}
-      # Delegates to the finished discord-messages action rather than the
-      # (empty) discordMessage script — see notifications/discord-messages.
-      uses: alcash55/ac-composite-actions/notifications/discord-messages@main
+      # Same pinned action as notifications/discord-messages, called directly.
+      # Going through `discord-messages@main` ran main even when the caller
+      # pinned this action to a tag or SHA.
+      uses: MineBartekSA/discord-webhook@c9d90dcd484776f25f84354cc0438887af563575 # v2
       with:
-        WEBHOOK_URL: ${{ inputs.WEBHOOK_URL }}
-        MESSAGE: ${{ inputs.MESSAGE }}
+        webhook: ${{ inputs.WEBHOOK_URL }}
+        content: ${{ inputs.MESSAGE }}
+        username: GitHub Actions

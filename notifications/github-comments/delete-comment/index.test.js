@@ -48,23 +48,27 @@ describe('readConfig', () => {
 });
 
 describe('getAllComments', () => {
-  it('returns the comments from a mocked Octokit', async () => {
+  // One page is 30 comments by default. A match past the first page used to
+  // be missed, so the old comment piled up on busy PRs.
+  it('reads every page of comments, not just the first', async () => {
+    const pages = [
+      Array.from({ length: 100 }, (_, i) => ({ id: i + 1, body: 'chatter' })),
+      [{ id: 101, body: '# Spell Check\nold run' }],
+    ];
+    const listComments = mock(async () => {});
     const octokit = {
-      rest: {
-        issues: {
-          listComments: mock(async () => ({ data: [{ id: 1, body: '# Spell Check\n...' }] })),
-        },
-      },
+      rest: { issues: { listComments } },
+      paginate: mock(async (method, params) => {
+        expect(method).toBe(listComments);
+        expect(params).toEqual({ owner: 'alcash55', repo: 'Resume', issue_number: 7, per_page: 100 });
+        return pages.flat();
+      }),
     };
 
     const comments = await getAllComments(octokit, { owner: 'alcash55', repo: 'Resume', prNumber: 7 });
 
-    expect(comments).toEqual([{ id: 1, body: '# Spell Check\n...' }]);
-    expect(octokit.rest.issues.listComments).toHaveBeenCalledWith({
-      owner: 'alcash55',
-      repo: 'Resume',
-      issue_number: 7,
-    });
+    expect(comments).toHaveLength(101);
+    expect(filterComments(comments)).toBe(101);
   });
 });
 
@@ -93,7 +97,13 @@ describe('filterComments (the no-previous-comment path)', () => {
     expect(result).toBe(2);
   });
 
-  it.each(['# Markdown Checks', '# Broken Links', '# Spell Check', '# Too many errors to show full message, fix errors to show fill issue list'])(
+  it.each([
+    '# Markdown Checks',
+    '# Broken Links',
+    '# Spell Check',
+    '# Too many spelling errors to list in full, fix these files to see each issue',
+    '# Too many errors to show full message, fix errors to show fill issue list',
+  ])(
     'matches the "%s" heading',
     (heading) => {
       expect(filterComments([{ id: 9, body: `${heading}\nbody` }])).toBe(9);

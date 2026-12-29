@@ -2,19 +2,31 @@ import { describe, it, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
 
 // The wiring lives in action.yml, so a wrong gate or a lost input only shows up on a
-// live PR. These read the file as text, which needs no YAML parser in this package.
+// live PR. These read the file as text: this package has no YAML parser, and adding
+// one would rewrite bun.lockb in a format CI's pinned Bun cannot read.
 const action = readFileSync(new URL('./action.yml', import.meta.url), 'utf-8');
 
-/** The `if:` line of the step named `name`. */
-function stepGate(name) {
-  const at = action.indexOf(`- name: ${name}`);
+/** The text of one step, from its `- name:` line up to the next step. */
+function stepBlock(name) {
+  const at = action.indexOf(`    - name: ${name}\n`);
   expect(at, `step "${name}" is missing`).toBeGreaterThan(-1);
-  const rest = action.slice(at);
-  const gate = rest.match(/\n\s+if: (.+)/);
-  return gate ? gate[1] : '';
+  const next = action.indexOf('\n    - name: ', at + 1);
+  return action.slice(at, next === -1 ? undefined : next);
+}
+
+/** The `if:` of the step named `name`. Fails when the step has none. */
+function stepGate(name) {
+  const gate = stepBlock(name).match(/\n {6}if: (.+)/);
+  expect(gate, `step "${name}" has no if:`).not.toBeNull();
+  return gate[1];
 }
 
 describe('pr-comment action.yml', () => {
+  it('reads each gate from its own step, not the next one', () => {
+    expect(stepGate('Format PR comment')).not.toContain('steps.format.outcome');
+    expect(stepGate('Upsert PR comment')).toContain("steps.format.outcome == 'success'");
+  });
+
   it('comments on a pull request event', () => {
     expect(stepGate('Format PR comment')).toContain("github.event_name == 'pull_request'");
   });
@@ -36,11 +48,20 @@ describe('pr-comment action.yml', () => {
 
   it('declares FAIL_ON_ERROR, off by default, and hands it to the upsert script', () => {
     expect(action).toMatch(/\n {2}FAIL_ON_ERROR:\n(?:.*\n)*? {4}default: "false"/);
-    expect(action).toContain('FAIL_ON_ERROR: ${{ inputs.FAIL_ON_ERROR }}');
+    expect(stepBlock('Upsert PR comment')).toContain('FAIL_ON_ERROR: ${{ inputs.FAIL_ON_ERROR }}');
   });
 
-  it('lets the upsert step fail the job only when FAIL_ON_ERROR is true', () => {
-    const upsert = action.slice(action.indexOf('- name: Upsert PR comment'));
-    expect(upsert).toContain("continue-on-error: ${{ inputs.FAIL_ON_ERROR != 'true' }}");
+  // continue-on-error hid formatter bugs and API errors behind a green step.
+  // The upsert script now decides which errors only warn.
+  it('lets neither step swallow its own failure', () => {
+    expect(stepBlock('Format PR comment')).not.toMatch(/^ {6}continue-on-error:/m);
+    expect(stepBlock('Upsert PR comment')).not.toMatch(/^ {6}continue-on-error:/m);
+  });
+
+  it('keeps expressions out of the run scripts', () => {
+    for (const name of ['Format PR comment', 'Upsert PR comment']) {
+      const script = stepBlock(name).split('run: |')[1].split('\n      env:')[0];
+      expect(script, `${name} run script`).not.toContain('${{');
+    }
   });
 });

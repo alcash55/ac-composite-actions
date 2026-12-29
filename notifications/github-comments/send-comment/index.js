@@ -6,29 +6,17 @@
 
 import { Octokit } from '@octokit/rest';
 import * as core from '@actions/core';
+import { pathToFileURL } from 'node:url';
+import { parsePrNumber, parseRepo, requireEnv } from '../config.js';
 
 /**
  * Reads and validates the environment variables this script depends on.
  * @returns {{ owner: string, repo: string, prNumber: number, token: string, message: string }}
  */
 export function readConfig(env = process.env) {
-  const missing = ['ORG', 'PR_NUMBER', 'GH_TOKEN'].filter((key) => !env[key]);
-
-  if (missing.length) {
-    throw new Error(`Missing required input(s): ${missing.join(', ')}`);
-  }
-
-  const [owner, repo] = env.ORG.split('/');
-
-  if (!owner || !repo) {
-    throw new Error(`ORG must be in "owner/repo" form, received "${env.ORG}"`);
-  }
-
-  const prNumber = Number.parseInt(env.PR_NUMBER, 10);
-
-  if (!Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new Error(`PR_NUMBER must be a positive integer, received "${env.PR_NUMBER}"`);
-  }
+  requireEnv(env, ['ORG', 'PR_NUMBER', 'GH_TOKEN']);
+  const { owner, repo } = parseRepo(env.ORG);
+  const prNumber = parsePrNumber(env.PR_NUMBER);
 
   return { owner, repo, prNumber, token: env.GH_TOKEN, message: env.MESSAGE ?? '' };
 }
@@ -68,9 +56,9 @@ export async function run() {
   return postComment(octokit, config);
 }
 
-// Only self-execute as the action entrypoint; importing this module for tests
-// must not fire a live API request.
-if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead made the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     await run();
   } catch (e) {

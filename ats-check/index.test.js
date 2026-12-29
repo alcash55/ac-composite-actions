@@ -7,10 +7,8 @@ import {
   DEFAULT_PASSING_SCORE,
 } from "./index.js";
 
-// scoreResume and buildMarkdownReport are pure; parseResume and the top-level
-// script are not exercised here (see the NODE_ENV/VITEST guard in index.js) —
-// they need a live network call to the resume parser API which has no place
-// in a unit suite.
+// scoreResume and buildMarkdownReport are pure. run.test.js covers run() with
+// a stubbed fetch and PDF reader, and the entry point itself.
 
 const FULL_RESUME = {
   name: "Jane Doe",

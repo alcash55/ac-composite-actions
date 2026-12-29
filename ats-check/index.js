@@ -1,7 +1,6 @@
 import * as core from "@actions/core";
 import * as fs from "fs";
 import * as path from "path";
-import fetch from "node-fetch";
 import {
   extractPdfText,
   findName,
@@ -12,9 +11,8 @@ import {
   MIN_PLAUSIBLE_YEAR,
   NAME_SEARCH_LINES,
 } from "./pdf-text.js";
+import { pathToFileURL } from "node:url";
 
-const RESUME_PATH = process.env.RESUME;
-const API_KEY = process.env.RESUME_PARSER_API_KEY;
 const API_URL = "https://api.apilayer.com/resume_parser/upload";
 
 /** Minimum score to be considered ATS-passing when the caller sets no threshold */
@@ -59,39 +57,29 @@ export function commentKeyFor(resumePath, commentKey) {
 /**
  * Uploads the resume PDF to the APILayer Resume Parser and returns the parsed data.
  * @see https://blog.apilayer.com/everything-you-need-to-know-for-the-resume-parser-api/
- * @returns {Promise<{ data: Object, fileBuffer: Buffer }>} Parsed resume JSON from the API, and the PDF bytes
+ * @param {Buffer} fileBuffer - the PDF bytes
+ * @param {string} apiKey
+ * @param {typeof fetch} fetchImpl
+ * @returns {Promise<Object>} Parsed resume JSON from the API
+ * @throws {Error} on a non-2xx response, with the status and body
  */
-async function parseResume() {
-  if (!RESUME_PATH || !fs.existsSync(RESUME_PATH)) {
-    core.setFailed(`Resume file not found at path: ${RESUME_PATH}`);
-    process.exit(1);
-  }
-
-  if (!API_KEY) {
-    core.setFailed("RESUME_PARSER_API_KEY is not set.");
-    process.exit(1);
-  }
-
-  const fileBuffer = fs.readFileSync(RESUME_PATH);
-
-  core.info(`Uploading resume: ${path.basename(RESUME_PATH)}`);
-
-  const response = await fetch(API_URL, {
+async function parseResume(fileBuffer, apiKey, fetchImpl) {
+  const response = await fetchImpl(API_URL, {
     method: "POST",
     headers: {
-      apikey: API_KEY,
+      apikey: apiKey,
       "Content-Type": "application/octet-stream",
     },
     body: fileBuffer,
   });
 
   if (!response.ok) {
-    const errText = await response.text();
-    core.setFailed(`Resume Parser API error (${response.status}): ${errText}`);
-    process.exit(1);
+    throw new Error(
+      `Resume Parser API error (${response.status}): ${await response.text()}`,
+    );
   }
 
-  return { data: await response.json(), fileBuffer };
+  return response.json();
 }
 
 /**
@@ -343,25 +331,48 @@ export function buildMarkdownReport(
   return lines.join("\n");
 }
 
-// --- Main ---
-// Only self-execute as the action entrypoint; importing this module for tests
-// must not fire a live network request against the resume parser API. Same
-// guard as markdown-checks/spellcheck/index.js.
-if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
+/**
+ * Scores the resume and sets the action outputs. Every failure goes through
+ * one core.setFailed, so the step fails with a single readable error.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {{ fetchImpl?: typeof fetch, extractText?: typeof extractPdfText }} [deps]
+ */
+export async function run(
+  env = process.env,
+  { fetchImpl = fetch, extractText = extractPdfText } = {},
+) {
   try {
-    const threshold = parseThreshold(process.env.ATS_THRESHOLD);
-    const { data, fileBuffer } = await parseResume();
+    const threshold = parseThreshold(env.ATS_THRESHOLD);
+    const resumePath = env.RESUME;
+    if (!resumePath || !fs.existsSync(resumePath)) {
+      throw new Error(`Resume file not found at path: ${resumePath}`);
+    }
+    if (!env.RESUME_PARSER_API_KEY) {
+      throw new Error("RESUME_PARSER_API_KEY is not set.");
+    }
+
+    const fileBuffer = fs.readFileSync(resumePath);
+
+    // The API gives no name or summary and mangles dates, so the PDF text
+    // decides most of the score. An image-only PDF yields empty text and
+    // falls back to the API fields. A PDF pdfjs cannot open at all fails the
+    // step: scoring it from the API alone gave a different number with only
+    // a warning to say why.
+    let pdfText;
+    try {
+      pdfText = await extractText(fileBuffer);
+    } catch (e) {
+      throw new Error(`Could not read text from the PDF: ${e?.message ?? e}`);
+    }
+
+    core.info(`Uploading resume: ${path.basename(resumePath)}`);
+    const data = await parseResume(
+      fileBuffer,
+      env.RESUME_PARSER_API_KEY,
+      fetchImpl,
+    );
 
     core.info("Resume parsed successfully. Scoring ATS compatibility...");
-
-    // The API gives no name or summary, so read the PDF's text. A PDF pdfjs
-    // cannot read falls back to the API fields alone rather than failing.
-    let pdfText = "";
-    try {
-      pdfText = await extractPdfText(fileBuffer);
-    } catch (e) {
-      core.warning(`Could not read text from the PDF: ${e}`);
-    }
 
     const { score, breakdown, issues } = scoreResume(data, pdfText);
     const passed = score >= threshold;
@@ -378,12 +389,13 @@ if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
     core.setOutput("ATS_SCORE", String(score));
     core.setOutput("ATS_REPORT", report);
     core.setOutput("ATS_PASSED", String(passed));
-    // Not declared as action outputs: they ride along in the outputs JSON
-    // that pr-comment reads, naming the resume in the heading and the marker.
-    core.setOutput("ATS_RESUME", path.basename(RESUME_PATH));
+    core.setOutput("ATS_RESUME", path.basename(resumePath));
+    // Not declared as an action output on purpose: only this action's own
+    // pr-comment step reads it, to name the marker per resume. The contract
+    // test lists it as internal.
     core.setOutput(
       "ATS_COMMENT_KEY",
-      commentKeyFor(RESUME_PATH, process.env.COMMENT_KEY),
+      commentKeyFor(resumePath, env.COMMENT_KEY),
     );
 
     if (!passed) {
@@ -391,10 +403,15 @@ if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
         `ATS score ${score}/100 is below the passing threshold of ${threshold}.`,
       );
     } else {
-      core.notice(`ATS score ${score}/100 — passed!`);
+      core.notice(`ATS score ${score}/100. Passed.`);
     }
   } catch (e) {
-    core.setFailed(`ATS Check action failed: ${e}`);
-    console.error("Error:", e);
+    core.setFailed(`ATS Check action failed: ${e?.message ?? e}`);
   }
+}
+
+// Run only as the entry point, so tests can import helpers. Checking NODE_ENV
+// instead made the action a silent no-op in jobs that set NODE_ENV=test.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await run();
 }

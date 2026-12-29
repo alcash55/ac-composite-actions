@@ -31,7 +31,8 @@ function fakeOctokit(comments, headSha = 'a'.repeat(40)) {
   const calls = { create: [], update: [], remove: [] };
   return {
     calls,
-    paginate: mock(async () => comments),
+    // Comments are the bot's own unless a test names another author.
+    paginate: mock(async () => comments.map((c) => ({ user: { type: 'Bot' }, ...c }))),
     rest: {
       pulls: { get: mock(async () => ({ data: { state: 'open', head: { sha: headSha } } })) },
       issues: {
@@ -133,9 +134,19 @@ describe('readConfig', () => {
 });
 
 describe('findMarked', () => {
+  it.each([
+    ['a stranger', { user: { type: 'User' }, author_association: 'NONE' }, 0],
+    ['a past contributor', { user: { type: 'User' }, author_association: 'CONTRIBUTOR' }, 0],
+    ['a deleted account', { user: null, author_association: 'NONE' }, 0],
+    ['a bot', { user: { type: 'Bot' }, author_association: 'NONE' }, 1],
+    ['a maintainer token', { user: { type: 'User' }, author_association: 'OWNER' }, 1],
+  ])('checks who wrote the marked comment: %s', (_name, author, count) => {
+    expect(findMarked([{ id: 1, body: `${MARKER}\nx`, ...author }], MARKER)).toHaveLength(count);
+  });
+
   it('matches only comments that start with the marker', () => {
     const comments = [
-      { id: 1, body: `${MARKER}\nreal` },
+      { id: 1, body: `${MARKER}\nreal`, user: { type: 'Bot' } },
       // A PR author pasting the marker into their own comment must not be adopted.
       { id: 2, body: `quoting ${MARKER} in prose` },
       { id: 3, body: '<!-- ac-composite-actions:axe -->\nother check' },
@@ -147,6 +158,16 @@ describe('findMarked', () => {
 });
 
 describe('upsertComment', () => {
+  it("leaves a stranger's marked comment alone and updates the bot's own", async () => {
+    const octokit = fakeOctokit([
+      { id: 1, body: `${MARKER}\nfake`, user: { type: 'User' }, author_association: 'NONE' },
+      { id: 2, body: `${MARKER}\nreal` },
+    ]);
+    expect(await upsertComment(octokit, CONFIG)).toBe('updated');
+    expect(octokit.calls.update.map((c) => c.comment_id)).toEqual([2]);
+    expect(octokit.calls.remove).toEqual([]);
+  });
+
   it.each(['old score', ''])('does not publish or delete results from an older commit: %p', async (message) => {
     const octokit = fakeOctokit([
       { id: 5, body: `${MARKER}\nlatest score` },
@@ -259,14 +280,45 @@ describe('describeError', () => {
   });
 });
 
-describe('run never fails the step', () => {
-  it('warns instead of failing when the config is incomplete', async () => {
+describe('run error policy', () => {
+  it('fails the step when the config is incomplete', async () => {
     const result = await run({ ORG: 'a/b' });
 
     expect(result).toBeUndefined();
+    expect(core.warning).not.toHaveBeenCalled();
+    expect(core.setFailed).toHaveBeenCalledTimes(1);
+    expect(core.setFailed.mock.calls[0][0]).toContain('Missing required input(s)');
+  });
+
+  it.each([403, 404])('only warns when the token cannot write (HTTP %i)', async (status) => {
+    const error = Object.assign(new Error('Resource not accessible by integration'), { status });
+    const octokit = { paginate: mock(async () => { throw error; }), rest: { issues: { listComments: mock() } } };
+
+    const result = await run(VALID_ENV, () => octokit);
+
+    expect(result).toBeUndefined();
     expect(core.setFailed).not.toHaveBeenCalled();
-    expect(core.warning).toHaveBeenCalledTimes(1);
-    expect(core.warning.mock.calls[0][0]).toContain('Missing required input(s)');
+    expect(core.warning.mock.calls[0][0]).toContain('pull-requests: write');
+  });
+
+  it('fails on a refused write when FAIL_ON_ERROR is true', async () => {
+    const error = Object.assign(new Error('Forbidden'), { status: 403 });
+    const octokit = { paginate: mock(async () => { throw error; }), rest: { issues: { listComments: mock() } } };
+
+    await run({ ...VALID_ENV, FAIL_ON_ERROR: 'true' }, () => octokit);
+
+    expect(core.warning).not.toHaveBeenCalled();
+    expect(core.setFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails on any other API error', async () => {
+    const error = Object.assign(new Error('Server Error'), { status: 502 });
+    const octokit = { paginate: mock(async () => { throw error; }), rest: { issues: { listComments: mock() } } };
+
+    await run(VALID_ENV, () => octokit);
+
+    expect(core.warning).not.toHaveBeenCalled();
+    expect(core.setFailed.mock.calls[0][0]).toContain('Server Error');
   });
 });
 

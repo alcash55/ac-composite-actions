@@ -1,7 +1,7 @@
 import * as core from '@actions/core';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -132,10 +132,10 @@ export function resolveRelease(env = process.env) {
   const version = env.BWS_VERSION || VERSION;
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('BWS_VERSION must be a stable version such as 2.1.0.');
   const override = version !== VERSION;
-  const checksum = env.BWS_SHA256 || (override ? '' : CHECKSUMS[process.arch] || '');
-  if (override && !HEX256.test(checksum)) throw new Error('A version override requires BWS_SHA256 for the runner architecture.');
+  if (env.BWS_SHA256 && !HEX256.test(env.BWS_SHA256)) throw new Error('BWS_SHA256 must be a 64-character hex SHA-256 digest.');
+  if (override && !env.BWS_SHA256) throw new Error('A version override requires BWS_SHA256 for the runner architecture.');
   if (process.platform !== 'linux' || !CHECKSUMS[process.arch]) throw new Error('The Bitwarden secrets action requires a Linux x64 or arm64 runner.');
-  if (!HEX256.test(checksum)) throw new Error('A version override requires BWS_SHA256 for the runner architecture.');
+  const checksum = env.BWS_SHA256 || CHECKSUMS[process.arch];
   const target = process.arch === 'x64' ? 'x86_64' : 'aarch64';
   return {
     checksum,
@@ -153,7 +153,7 @@ export function install(directory, env = process.env) {
   if (extract.status !== 0) throw new Error('Could not extract the pinned Bitwarden Secrets Manager CLI.');
   const binary = join(directory, 'bws');
   if (!existsSync(binary)) throw new Error('The Bitwarden Secrets Manager CLI archive did not contain bws.');
-  spawnSync('chmod', ['0700', binary]);
+  chmodSync(binary, 0o700);
   return binary;
 }
 
