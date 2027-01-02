@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="1" time="0.067" timestamp="2027-01-02T05:05:44.280111-05:00" hostname="localhost"><testcase classname="" name="test_load" time="0.000"><error message="collection failure">test_load.py:1: in &lt;module&gt;
+    raise RuntimeError("service is not reachable")
+E   RuntimeError: service is not reachable</error></testcase></testsuite></testsuites>

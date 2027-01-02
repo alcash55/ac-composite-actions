@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="3" failures="2" errors="0" time="0.01015215">
+    <testsuite name="failing.test.js" timestamp="2027-01-02T10:05:41.281Z" hostname="localhost" tests="3" failures="2" errors="0" skipped="1" time="0.01015215">
+        <testcase classname="failing.test.js" name="fails" time="0.007295303">
+            <failure message="expected 1 to be 2 // Object.is equality" type="AssertionError">
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ failing.test.js:2:31
+            </failure>
+        </testcase>
+        <testcase classname="failing.test.js" name="throws" time="0.000659269">
+            <failure message="boom" type="Error">
+Error: boom
+ ❯ failing.test.js:3:30
+            </failure>
+        </testcase>
+        <testcase classname="failing.test.js" name="someday" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+</testsuites>

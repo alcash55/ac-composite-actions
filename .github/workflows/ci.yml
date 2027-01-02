@@ -41,6 +41,7 @@ jobs:
           - { dir: workflow-watchdog, pm: yarn }
           - { dir: require-secrets, pm: yarn }
           - { dir: health-check, pm: yarn }
+          - { dir: test-guard, pm: yarn }
 
     steps:
       - name: Checkout
@@ -115,6 +116,7 @@ jobs:
           - { dir: accessibility/axe-check, pm: yarn }
           - { dir: lighthouse, pm: yarn }
           - { dir: notifications, pm: bun }
+          - { dir: test-guard, pm: yarn }
 
     steps:
       - name: Checkout
