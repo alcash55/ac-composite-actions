@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="3" assertions="1" failures="2" skipped="1" time="0.005239298">
+  <testsuite name="failing.test.js" file="failing.test.js" tests="3" assertions="1" failures="2" skipped="1" time="0.002863575" hostname="localhost">
+    <testcase name="fails" classname="" time="0.00187" file="failing.test.js" line="2" assertions="1">
+      <failure type="AssertionError" message="expect(received).toBe(expected)&#10;&#10;Expected: 2&#10;Received: 1&#10;">AssertionError: expect(received).toBe(expected)&#10;&#10;Expected: 2&#10;Received: 1&#10;&#10;</failure>
+    </testcase>
+    <testcase name="throws" classname="" time="0.000322" file="failing.test.js" line="3" assertions="0">
+      <failure type="Error" message="boom">Error: boom&#10;      at failing.test.js:3:46&#10;</failure>
+    </testcase>
+    <testcase name="someday" classname="" time="0" file="failing.test.js" line="4" assertions="0">
+      <skipped message="TODO" />
+    </testcase>
+  </testsuite>
+</testsuites>

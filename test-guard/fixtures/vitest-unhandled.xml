@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="2" failures="0" errors="1" time="0.023804236">
+    <testsuite name="unhandled.test.js" timestamp="2027-01-02T10:05:51.485Z" hostname="localhost" tests="1" failures="0" errors="0" skipped="0" time="0.023804236">
+        <testcase classname="unhandled.test.js" name="passes" time="0.02239409">
+        </testcase>
+    </testsuite>
+    <testsuite name="vitest unhandled errors" timestamp="2027-01-02T10:05:51.488Z" hostname="localhost" tests="1" failures="0" errors="1" skipped="0" time="0">
+        <testcase classname="vitest unhandled errors" name="Uncaught Exception: late" time="0">
+            <error message="late" type="Error">
+Error: late
+ ❯ Timeout._onTimeout unhandled.test.js:2:49
+
+This error originated in &quot;unhandled.test.js&quot; test file. It doesn&apos;t mean the error was thrown inside the file itself, but while it was running.
+The last test to run before this error was &quot;passes&quot;. This means either:
+- the error was thrown while Vitest was running this test, or
+- the error was thrown after the test completed, and this was the most recent test at that point.
+            </error>
+        </testcase>
+    </testsuite>
+</testsuites>

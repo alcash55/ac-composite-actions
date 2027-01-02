@@ -24,6 +24,7 @@ action takes effect immediately for every repo that uses it.
 | [`notifications/pr-comment`](#notificationspr-comment) | ✅ Ready | Upserts one PR comment per checker, found by a hidden marker |
 | [`notifications/discord-messages`](#notificationsdiscord-messages) | ✅ Ready | Sends a Discord webhook message |
 | [`format-message`](#format-message) | ✅ Ready | Formats a spellcheck result into a comment body |
+| [`test-guard`](#test-guard) | ✅ Ready | Fails CI when a test report shows skipped, missing or failed tests |
 
 ---
 
@@ -879,6 +880,66 @@ cd format-message
 yarn
 yarn test
 ```
+
+---
+
+## `test-guard`
+
+Reads a JUnit XML report and fails the step when too many tests were skipped, too few ran, any
+test failed, or there is no readable report. A suite that skips itself because a service is
+missing still exits 0. This catches that.
+
+```yaml
+- run: npx vitest run --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml
+- uses: alcash55/ac-composite-actions/test-guard@main
+  if: ${{ !cancelled() }}
+  with:
+    REPORT_PATH: reports/junit.xml
+    MAX_SKIPPED: "2"
+    MIN_TESTS: "40"
+```
+
+### Writing the report
+
+| Runner | Command |
+|---|---|
+| Vitest | `npx vitest run --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml` |
+| Bun | `mkdir -p reports && bun test --reporter=junit --reporter-outfile=reports/junit.xml` |
+| pytest | `pytest --junitxml=reports/junit.xml` |
+
+Bun needs 1.1.35 or newer. 1.1.34 accepts both flags, writes nothing and exits 0. Keep the
+`mkdir -p`: Bun 1.4.2 does not create the directory, and it exits 0 when it cannot write the report.
+
+**Bun leaves a test file that fails to load out of the report.** The report then shows no failure
+for it. Keep Bun's exit code: if you pipe `bun test` into `tee`, set `shell: bash` or
+`set -o pipefail`. A `MIN_TESTS` close to your real test count also catches a lost file.
+
+### Inputs
+
+| Input | Default | Description |
+|---|---|---|
+| `REPORT_PATH` | required | JUnit XML file, relative to the workspace. It must resolve inside the workspace. |
+| `MAX_SKIPPED` | `0` | Most skipped tests allowed. |
+| `MIN_TESTS` | `1` | Fewest tests that must have run, not counting skipped ones. |
+
+### Outputs
+
+`TOTAL`, `SKIPPED`, `EXECUTED` and `FAILED`. They are set whenever the report could be read,
+including when a limit fails the step.
+
+### What counts
+
+- Counts come from `<testcase>` elements, so nested suites count once.
+- `todo` tests and pytest `xfail` tests are written as skipped, so they count against `MAX_SKIPPED`.
+- A `<failure>` or `<error>` fails the step, inside a test case or on a suite.
+- Each runner adds its own entries for broken hooks or files, so `TOTAL` can differ between runners.
+- The failure message and job summary list up to 20 names.
+
+### Fixtures
+
+`test-guard/fixtures/` holds unedited runner output apart from two changes: absolute paths are
+removed and hostnames are `localhost`. Recorded with Vitest 5.1.2 (Node 22.22.2), Bun 1.4.2 and
+pytest 9.2.0 (Python 3.13.18).
 
 ---
 

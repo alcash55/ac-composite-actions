@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="1" failures="0" errors="0" time="0">
+    <testsuite name="hostile.test.js" timestamp="2027-01-02T10:05:43.450Z" hostname="localhost" tests="1" failures="0" errors="0" skipped="1" time="0">
+        <testcase classname="hostile.test.js" name="::error::pwned
+::add-mask::x100% &lt;img src=x onerror=alert(1)&gt; [a](http://example.com) `b` | c &amp; &quot;d&quot;" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+</testsuites>

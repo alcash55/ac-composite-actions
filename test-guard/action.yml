@@ -1,0 +1,39 @@
+name: Test guard
+description: >
+  Fails when a JUnit XML report shows too many skipped tests, too few tests
+  run, any failed test, or when there is no readable report.
+inputs:
+  REPORT_PATH:
+    description: Path to a JUnit XML file, relative to the workspace.
+    required: true
+  MAX_SKIPPED:
+    description: Most skipped tests allowed.
+    default: "0"
+  MIN_TESTS:
+    description: Fewest tests that must have run, not counting skipped ones.
+    default: "1"
+outputs:
+  TOTAL:
+    description: Test cases in the report.
+    value: ${{ steps.guard.outputs.TOTAL }}
+  SKIPPED:
+    description: Skipped test cases.
+    value: ${{ steps.guard.outputs.SKIPPED }}
+  EXECUTED:
+    description: Test cases that ran, TOTAL minus SKIPPED.
+    value: ${{ steps.guard.outputs.EXECUTED }}
+  FAILED:
+    description: Test cases with a failure or an error.
+    value: ${{ steps.guard.outputs.FAILED }}
+runs:
+  using: composite
+  steps:
+    - name: Check the test report
+      id: guard
+      shell: bash
+      run: node "$ACTION_PATH/dist/index.js"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_REPORT_PATH: ${{ inputs.REPORT_PATH }}
+        INPUT_MAX_SKIPPED: ${{ inputs.MAX_SKIPPED }}
+        INPUT_MIN_TESTS: ${{ inputs.MIN_TESTS }}

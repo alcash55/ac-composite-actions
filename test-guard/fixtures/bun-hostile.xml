@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="1" assertions="0" failures="0" skipped="1" time="0.003463154">
+  <testsuite name="hostile.test.js" file="hostile.test.js" tests="1" assertions="0" failures="0" skipped="1" time="0.00104449" hostname="localhost">
+    <testcase name="::error::pwned&#10;::add-mask::x&#13;100% &lt;img src=x onerror=alert(1)&gt; [a](http://example.com) `b` | c &amp; &quot;d&quot;" classname="" time="0" file="hostile.test.js" line="2" assertions="0">
+      <skipped />
+    </testcase>
+  </testsuite>
+</testsuites>

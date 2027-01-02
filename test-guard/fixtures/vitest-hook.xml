@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="4" failures="2" errors="0" time="0.005623432">
+    <testsuite name="hook.test.js" timestamp="2027-01-02T10:05:42.698Z" hostname="localhost" tests="4" failures="2" errors="0" skipped="1" time="0.005623432">
+        <testcase classname="hook.test.js" name="needs a database &gt; reads a row" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="hook.test.js" name="teardown &gt; runs" time="0.000757989">
+        </testcase>
+        <testcase classname="hook.test.js" name="needs a database" time="0.003116643">
+            <failure message="no database" type="Error">
+Error: no database
+ ❯ hook.test.js:3:27
+            </failure>
+        </testcase>
+        <testcase classname="hook.test.js" name="teardown" time="0.001615523">
+            <failure message="cleanup failed" type="Error">
+Error: cleanup failed
+ ❯ hook.test.js:7:26
+            </failure>
+        </testcase>
+    </testsuite>
+</testsuites>

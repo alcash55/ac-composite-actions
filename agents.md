@@ -18,6 +18,7 @@ ac-composite-actions/
 ├── security/
 │   ├── betterleaks/      # Secret scan over PR commits or full history
 │   └── bitwarden-secrets/ # Fetch secrets from Bitwarden Secrets Manager (free plan)
+├── test-guard/           # Fail on skipped, missing or failed tests in a JUnit report
 ├── .github/
 │   └── workflows/
 │       ├── resume-analysis.yml      # Reusable: diff + spellcheck + ATS check + notify
