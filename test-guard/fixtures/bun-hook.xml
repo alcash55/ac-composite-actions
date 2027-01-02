@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="3" assertions="0" failures="2" skipped="0" time="0.002739282">
+  <testsuite name="hook.test.js" file="hook.test.js" tests="3" assertions="0" failures="2" skipped="0" time="0.00086551" hostname="localhost">
+    <testsuite name="needs a database" file="hook.test.js" line="2" tests="1" assertions="0" failures="1" skipped="0" time="0" hostname="localhost">
+      <testcase name="(unnamed)" classname="needs a database" time="0.000183" file="hook.test.js" assertions="0">
+        <failure type="Error" message="no database">Error: no database&#10;      at hook.test.js:3:50&#10;</failure>
+      </testcase>
+    </testsuite>
+    <testsuite name="teardown" file="hook.test.js" line="6" tests="2" assertions="0" failures="1" skipped="0" time="0" hostname="localhost">
+      <testcase name="runs" classname="teardown" time="0.000011" file="hook.test.js" line="8" assertions="0" />
+      <testcase name="(unnamed)" classname="teardown" time="0.000052" file="hook.test.js" assertions="0">
+        <failure type="Error" message="cleanup failed">Error: cleanup failed&#10;      at hook.test.js:7:52&#10;</failure>
+      </testcase>
+    </testsuite>
+  </testsuite>
+</testsuites>

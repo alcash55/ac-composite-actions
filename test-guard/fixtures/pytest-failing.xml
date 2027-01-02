@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="1" skipped="1" tests="3" time="0.027" timestamp="2027-01-02T05:05:44.065308-05:00" hostname="localhost"><testcase classname="test_failing" name="test_fails" time="0.000"><failure message="assert 1 == 2">def test_fails():
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+test_failing.py:5: AssertionError</failure></testcase><testcase classname="test_failing" name="test_errors" time="0.000"><error message="failed on setup with &quot;RuntimeError: no database&quot;">@pytest.fixture
+    def database():
+&gt;       raise RuntimeError("no database")
+E       RuntimeError: no database
+
+test_failing.py:10: RuntimeError</error></testcase><testcase classname="test_failing" name="test_expected_failure" time="0.000"><skipped type="pytest.xfail" message="known bug" /></testcase></testsuite></testsuites>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="3" assertions="2" failures="0" skipped="1" time="0.017590401">
+  <testsuite name="basic.test.js" file="basic.test.js" tests="3" assertions="2" failures="0" skipped="1" time="0.009711899" hostname="localhost">
+    <testsuite name="outer" file="basic.test.js" line="2" tests="3" assertions="2" failures="0" skipped="1" time="0" hostname="localhost">
+      <testcase name="passes" classname="outer" time="0.000042" file="basic.test.js" line="3" assertions="1" />
+      <testsuite name="inner" file="basic.test.js" line="4" tests="2" assertions="1" failures="0" skipped="1" time="0" hostname="localhost">
+        <testcase name="is skipped" classname="inner &gt; outer" time="0" file="basic.test.js" line="5" assertions="0">
+          <skipped />
+        </testcase>
+        <testcase name="also passes" classname="inner &gt; outer" time="0.000066" file="basic.test.js" line="6" assertions="1" />
+      </testsuite>
+    </testsuite>
+  </testsuite>
+</testsuites>

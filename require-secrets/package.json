@@ -1,0 +1,8 @@
+{
+  "name": "require-secrets",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}
