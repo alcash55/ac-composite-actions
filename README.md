@@ -930,6 +930,8 @@ including when a limit fails the step.
 ### What counts
 
 - Counts come from `<testcase>` elements, so nested suites count once.
+- A `<testcase>` with no name, class name or result is not a test. pytest writes one when a run is
+  interrupted before any test finishes.
 - `todo` tests and pytest `xfail` tests are written as skipped, so they count against `MAX_SKIPPED`.
 - A `<failure>` or `<error>` fails the step, inside a test case or on a suite.
 - Each runner adds its own entries for broken hooks or files, so `TOTAL` can differ between runners.

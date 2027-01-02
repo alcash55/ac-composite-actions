@@ -26,12 +26,12 @@ const fixtureWorkspace = (name) => {
   return dir;
 };
 
-function guard(dir, inputs = {}) {
+function guard(dir, inputs = {}, script = entry) {
   const output = join(root, `output-${Math.random()}`);
   const summary = join(root, `summary-${Math.random()}`);
   writeFileSync(output, '');
   writeFileSync(summary, '');
-  const result = spawnSync('node', [entry], {
+  const result = spawnSync('node', [script], {
     encoding: 'utf8',
     timeout: 30_000,
     env: {
@@ -176,4 +176,20 @@ test('names cannot close the summary block or use the ##[ command form', () => {
 test('a name with line breaks stays on one list line', () => {
   const result = guard(fixtureWorkspace('bun-hostile'), { INPUT_MIN_TESTS: '0' });
   assert.match(shown(result.log), /^- ::error::pwned\\n::add-mask::x\\r100% /m);
+});
+
+test('an interrupted pytest run fails as zero tests run', () => {
+  const result = guard(fixtureWorkspace('pytest-interrupted'));
+  assert.equal(result.status, 1, result.log);
+  assert.match(shown(result.log), /Ran 0 tests, and MIN_TESTS is 1\./);
+});
+
+// Node resolves the script it runs to its real path but leaves argv as typed, so
+// a self-hosted runner with a symlinked work directory must still run the check.
+test('the built bundle runs through a symlinked action directory', () => {
+  const action = join(root, 'action-link');
+  symlinkSync(fileURLToPath(new URL('../', import.meta.url)), action);
+  const result = guard(fixtureWorkspace('pytest-failing'), { INPUT_MAX_SKIPPED: '9' }, join(action, 'dist', 'index.js'));
+  assert.equal(result.status, 1, `exit ${result.status}, log: ${JSON.stringify(result.log)}`);
+  assert.match(shown(result.log), /2 tests failed/);
 });

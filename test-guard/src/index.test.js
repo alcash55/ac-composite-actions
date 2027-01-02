@@ -80,3 +80,15 @@ test('XML escapes in test names are decoded once', () => {
     '::error::pwned\n::add-mask::x\r100% <img src=x onerror=alert(1)> [a](http://example.com) `b` | c & "d"',
   );
 });
+
+// pytest writes one <testcase> with no name when it is interrupted before any test finishes.
+test('pytest: the empty test case from an interrupted run is not a test', () => {
+  assert.deepEqual(counts(readReport(fixture('pytest-interrupted'))), { total: 0, skipped: 0, executed: 0, failed: 0 });
+});
+
+for (const [child, skipped, failed] of [['failure', 0, 1], ['error', 0, 1], ['skipped', 1, 0]]) {
+  test(`a test case with no name still counts its <${child}>`, () => {
+    const report = readReport(`<testsuite><testcase time="0"><${child}/></testcase></testsuite>`);
+    assert.deepEqual([report.total, report.skipped, report.failed], [1, skipped, failed]);
+  });
+}

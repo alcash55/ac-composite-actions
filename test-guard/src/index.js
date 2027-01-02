@@ -2,7 +2,7 @@ import * as core from '@actions/core';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { appendFileSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 // processEntities is off so nothing declared in a DOCTYPE is ever expanded.
 const parser = new XMLParser({
@@ -58,14 +58,18 @@ export function readReport(xml) {
     const name = decode(attributes.name);
     if (tag === 'testcase') {
       const children = node[tag].map(tagOf);
-      const label = [decode(attributes.classname), name].filter(Boolean).join(': ') || '(unnamed)';
+      const label = [decode(attributes.classname), name].filter(Boolean).join(': ');
+      const broken = children.includes('failure') || children.includes('error');
+      // pytest writes an empty, nameless case when a run is interrupted before
+      // any test finishes. A result inside a nameless case still counts.
+      if (!label && !broken && !children.includes('skipped')) return;
       report.total += 1;
-      if (children.includes('failure') || children.includes('error')) {
+      if (broken) {
         report.failed += 1;
-        report.failedNames.push(label);
+        report.failedNames.push(label || '(unnamed)');
       } else if (children.includes('skipped')) {
         report.skipped += 1;
-        report.skippedNames.push(label);
+        report.skippedNames.push(label || '(unnamed)');
       }
       return;
     }
@@ -183,8 +187,10 @@ export function run(env = process.env) {
   else core.info(`${plural(report.executed, 'test')} ran and ${report.skipped} skipped.`);
 }
 
-// Run only as the entry point, so tests can import helpers.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Run only as the entry point, so tests can import helpers. Compare real paths:
+// Node resolves symlinks in import.meta.url but not in argv, and a mismatch would
+// exit 0 without checking anything.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     run();
   } catch (error) {
