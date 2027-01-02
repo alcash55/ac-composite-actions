@@ -1,0 +1,35 @@
+name: Workflow watchdog
+description: >
+  Alerts Discord when a scheduled workflow has not succeeded within its time limit,
+  including when GitHub never started the job.
+inputs:
+  TARGETS:
+    description: >
+      One target per line: "owner/repo workflow-file.yml max-age-hours". Blank lines and
+      # comments are ignored. Pass it from a secret if any target is private.
+    required: true
+  GH_TOKEN:
+    description: Token with Actions read access to every target.
+    required: true
+  DISCORD_WEBHOOK_URL:
+    description: Discord webhook that receives the alert.
+    required: true
+outputs:
+  OVERDUE_COUNT:
+    description: Number of targets past their limit or never successful.
+    value: ${{ steps.check.outputs.OVERDUE_COUNT }}
+  UNKNOWN_COUNT:
+    description: Number of targets that could not be checked.
+    value: ${{ steps.check.outputs.UNKNOWN_COUNT }}
+runs:
+  using: composite
+  steps:
+    - name: Check scheduled workflows
+      id: check
+      shell: bash
+      run: node "$ACTION_PATH/dist/index.js"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        TARGETS: ${{ inputs.TARGETS }}
+        GH_TOKEN: ${{ inputs.GH_TOKEN }}
+        DISCORD_WEBHOOK_URL: ${{ inputs.DISCORD_WEBHOOK_URL }}

@@ -1,0 +1,29 @@
+name: Workflow watchdog
+
+# Runs apart from the workflows it watches, so it still reports one that GitHub never started.
+on:
+  schedule:
+    # Daily, off the top of the hour, where GitHub delays and drops the most schedules.
+    - cron: "23 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    if: vars.WATCHDOG_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check scheduled workflows
+        uses: ./workflow-watchdog
+        with:
+          TARGETS: ${{ secrets.WATCHDOG_TARGETS }}
+          GH_TOKEN: ${{ secrets.WATCHDOG_GH_TOKEN }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.WATCHDOG_DISCORD_WEBHOOK_URL }}

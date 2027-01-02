@@ -24,6 +24,7 @@ action takes effect immediately for every repo that uses it.
 | [`notifications/pr-comment`](#notificationspr-comment) | ✅ Ready | Upserts one PR comment per checker, found by a hidden marker |
 | [`notifications/discord-messages`](#notificationsdiscord-messages) | ✅ Ready | Sends a Discord webhook message |
 | [`format-message`](#format-message) | ✅ Ready | Formats a spellcheck result into a comment body |
+| [`workflow-watchdog`](#workflow-watchdog) | ✅ Ready | Alerts Discord when a scheduled workflow stops succeeding |
 
 ---
 
@@ -879,6 +880,82 @@ cd format-message
 yarn
 yarn test
 ```
+
+---
+
+## `workflow-watchdog`
+
+Alerts Discord when a scheduled workflow has not succeeded within its time limit. A notification
+step inside a job cannot report a job GitHub never started, such as one refused over a spending
+limit or a schedule that was disabled. This runs on its own schedule, so it catches those.
+
+Only successful `schedule` runs on the target's default branch count, so a manual run does not hide
+a broken schedule. A target that cannot be read is reported as unknown. Nothing is sent when every
+target is healthy. An overdue target is reported again on every run until it succeeds.
+
+### Inputs
+
+| Input | Required | Description |
+|---|---|---|
+| `TARGETS` | yes | One target per line: `owner/repo workflow-file.yml max-age-hours`. Blank lines and `#` comments are ignored |
+| `GH_TOKEN` | yes | Token with Actions read access to every target |
+| `DISCORD_WEBHOOK_URL` | yes | Where alerts go |
+
+### Outputs
+
+| Output | Description |
+|---|---|
+| `OVERDUE_COUNT` | Targets past their limit or never successful |
+| `UNKNOWN_COUNT` | Targets that could not be checked, including malformed lines |
+
+The step fails on unknown targets, malformed or empty `TARGETS`, and undelivered messages. It
+passes when overdue targets were reported.
+
+Logs name targets by position only ("target 2"). Repo names, workflow names and run links appear in
+the Discord message. Pass all three inputs from secrets: GitHub prints a step's inputs in the log
+and masks only secret values.
+
+### Choosing a limit
+
+Use the workflow's interval plus a few hours, because GitHub often starts schedules late. 30 hours
+suits a daily workflow and 180 a weekly one. The watchdog runs once a day, so an alert can arrive up
+to 24 hours after the limit passes.
+
+### Create the token
+
+1. Open [new fine-grained token](https://github.com/settings/personal-access-tokens/new).
+2. Set the resource owner to the account that owns the targets, and set an expiration date.
+3. Under repository access, choose only the watched repositories.
+4. Under repository permissions, set **Actions** to **Read-only**. GitHub adds Metadata read.
+5. Generate the token and store it as a secret. When it expires, every target reads as unknown.
+
+A fine-grained token covers one owner. Targets under a second owner need a second watchdog job.
+
+### Example usage
+
+```yaml
+- uses: alcash55/ac-composite-actions/workflow-watchdog@main
+  with:
+    TARGETS: ${{ secrets.WATCHDOG_TARGETS }}
+    GH_TOKEN: ${{ secrets.WATCHDOG_GH_TOKEN }}
+    DISCORD_WEBHOOK_URL: ${{ secrets.WATCHDOG_DISCORD_WEBHOOK_URL }}
+```
+
+[`.github/workflows/workflow-watchdog.yml`](./.github/workflows/workflow-watchdog.yml) runs it daily
+for this repo. It needs those three secrets and the repository variable `WATCHDOG_ENABLED` set to
+`true`. GitHub disables schedules in a public repository after 60 days without activity, which
+would stop the watchdog too.
+
+### Tests
+
+```bash
+cd workflow-watchdog
+yarn
+yarn test
+yarn build
+```
+
+Tests use an injected `fetch` and a local stub server. No request leaves the machine.
 
 ---
 
