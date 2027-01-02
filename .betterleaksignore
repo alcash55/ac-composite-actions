@@ -1,0 +1,7 @@
+# Full scans read history, so findings stay after the file is gone. One fingerprint
+# per reviewed false positive: commit:file:rule:line.
+
+# The word "string" in a typeof check, from the yaml library bundled into axe-check.
+69404702ee5d23c8bb419e643588563fac5e39b4:accessibility/axe-check/dist/784.index.js:generic-password:71592
+# A fixed Sec-WebSocket-Key handshake value in bundled browser client code. It grants no access.
+69404702ee5d23c8bb419e643588563fac5e39b4:accessibility/axe-check/dist/784.index.js:generic-api-key:39084
