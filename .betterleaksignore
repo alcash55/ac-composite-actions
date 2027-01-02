@@ -5,3 +5,5 @@
 69404702ee5d23c8bb419e643588563fac5e39b4:accessibility/axe-check/dist/784.index.js:generic-password:71592
 # A fixed Sec-WebSocket-Key handshake value in bundled browser client code. It grants no access.
 69404702ee5d23c8bb419e643588563fac5e39b4:accessibility/axe-check/dist/784.index.js:generic-api-key:39084
+# The first line of this file that names a rule reads as a password to that rule.
+748f9cf750d49174b371c41abaacb564aec93f00:.betterleaksignore:generic-password:5
