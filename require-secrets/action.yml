@@ -1,0 +1,30 @@
+name: Require secrets
+description: >
+  Stops a job early and names every required secret that is missing. Put the
+  secrets in the env: of the step that uses this action and list their names.
+inputs:
+  REQUIRED:
+    description: Environment variable names that must be set, separated by spaces or newlines.
+    default: ""
+  OPTIONAL:
+    description: Names that only warn when unset.
+    default: ""
+  JSON:
+    description: Names from either list whose values must parse as JSON when set.
+    default: ""
+outputs:
+  MISSING_OPTIONAL:
+    description: JSON array of the optional names that are unset.
+    value: ${{ steps.check.outputs.MISSING_OPTIONAL }}
+runs:
+  using: composite
+  steps:
+    - name: Check secrets
+      id: check
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/src/index.js"
+      # Prefixed so they cannot shadow a caller's secret of the same name.
+      env:
+        REQUIRE_SECRETS_REQUIRED: ${{ inputs.REQUIRED }}
+        REQUIRE_SECRETS_OPTIONAL: ${{ inputs.OPTIONAL }}
+        REQUIRE_SECRETS_JSON: ${{ inputs.JSON }}

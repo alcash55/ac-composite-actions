@@ -16,6 +16,8 @@ action takes effect immediately for every repo that uses it.
 | [`diff`](#diff) | ✅ Ready | Lists the files changed in a pull request |
 | [`security/betterleaks`](#securitybetterleaks) | ✅ Ready | Scans PR commits or full git history for secrets |
 | [`security/bitwarden-secrets`](#securitybitwarden-secrets) | ✅ Ready | Fetches Bitwarden secrets into masked environment variables |
+| [`require-secrets`](#require-secrets) | ✅ Ready | Fails a job early and names every missing secret |
+| [`health-check`](#health-check) | ✅ Ready | Requests a URL with retries and an optional JSON field check |
 | [`ats-check`](#ats-check) | ✅ Ready | Scores a resume PDF for ATS compatibility |
 | [`markdown-checks/spellcheck`](#markdown-checksspellcheck) | ✅ Ready | Spellchecks changed markdown with cspell |
 | [`accessibility/axe-check`](#accessibilityaxe-check) | ✅ Ready | Runs @axe-core/playwright's WCAG 2.0, 2.1 and 2.2 A/AA rules |
@@ -25,6 +27,121 @@ action takes effect immediately for every repo that uses it.
 | [`notifications/discord-messages`](#notificationsdiscord-messages) | ✅ Ready | Sends a Discord webhook message |
 | [`format-message`](#format-message) | ✅ Ready | Formats a spellcheck result into a comment body |
 | [`workflow-watchdog`](#workflow-watchdog) | ✅ Ready | Alerts Discord when a scheduled workflow stops succeeding |
+
+---
+
+## `require-secrets`
+
+Stops a job before it runs with blank credentials, and names every required
+secret that is missing. Put the secrets in the step's `env:` and list their
+names. The action never receives the whole `secrets` context.
+
+```yaml
+- uses: alcash55/ac-composite-actions/require-secrets@main
+  with:
+    REQUIRED: API_KEY TOKEN_JSON
+    OPTIONAL: DISCORD_WEBHOOK_URL
+    JSON: TOKEN_JSON
+  env:
+    API_KEY: ${{ secrets.API_KEY }}
+    TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+    DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+```
+
+| Input | Default | Description |
+|---|---|---|
+| `REQUIRED` | empty | Names that must be set. A value of only whitespace counts as missing. |
+| `OPTIONAL` | empty | Names that only warn when unset. |
+| `JSON` | empty | Names from either list whose values must parse as JSON when set. |
+
+Separate names with spaces or newlines. List at least one name in `REQUIRED` or
+`OPTIONAL`. Names starting with `REQUIRE_SECRETS_` are reserved. A name in both
+lists is required.
+
+| Output | Description |
+|---|---|
+| `MISSING_OPTIONAL` | JSON array of the unset optional names. Empty when a list or name is invalid. |
+
+The action logs names, never values. GitHub prints a step's `env:` in its log
+and masks only registered secrets, so do not pass sensitive values from `vars`
+or step outputs without masking them first.
+
+Plain Node with no dependencies, so there is no `dist/` to build.
+
+---
+
+## `health-check`
+
+Requests a URL, retrying until it gets the expected status and, if asked, the
+expected JSON field. A slow cold start costs a retry instead of a failed run.
+
+| Input | Default | Description |
+|---|---|---|
+| `URL` | required | `http` or `https` address to request. |
+| `ATTEMPTS` | `3` | Total tries, from 1 to 100. |
+| `TIMEOUT_SECONDS` | `90` | Limit for each try, including reading the body. Up to 3600. |
+| `DELAY_SECONDS` | `10` | Wait between tries. No wait after the last one. Up to 3600. |
+| `EXPECTED_STATUS` | `200` | Status code that counts as healthy. |
+| `JSON_FIELD` | empty | Dot path to a field in the response, such as `status` or `db.state`. |
+| `JSON_VALUE` | empty | Text the field must equal. Required with `JSON_FIELD`. |
+
+| Output | Description |
+|---|---|
+| `STATUS` | Status code of the last try. Empty if it got no response. |
+| `ATTEMPTS_USED` | Number of tries made. |
+| `DURATION_MS` | Total time, including waits. |
+
+- Redirects are not followed. The check sees the `301` or `302`, so point `URL`
+  at the final address or set `EXPECTED_STATUS`. This stops a login page from
+  passing as healthy.
+- Numbers, booleans, `null`, objects and arrays compare as their compact JSON
+  text, so `JSON_VALUE: "true"` matches `true`. A missing field fails the try.
+- A JSON check fails on a response larger than 1 MiB.
+- `user:password@` in `URL` is sent as Basic auth.
+
+What the log shows:
+
+- The action logs the URL's scheme, host and path. It drops credentials and the
+  query string.
+- GitHub masks only the exact value of a secret. If `URL` comes from a secret,
+  a private host name or a token in the path stays readable in the action's
+  lines. Do not use this action where that matters.
+- GitHub prints step inputs and `env:` before the action runs. A literal `URL`
+  appears there in full, credentials included.
+- Each failed try with a wrong status, invalid JSON or a missing field logs the
+  first 200 characters of the response. A wrong field value is logged up to 300
+  characters. Do not check an address whose response holds private data.
+
+Keep a service warm:
+
+```yaml
+name: Keep warm
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: alcash55/ac-composite-actions/health-check@main
+        with:
+          URL: https://api.example.com/health
+```
+
+Check a deploy, here waiting until the new commit is the one serving:
+
+```yaml
+- uses: alcash55/ac-composite-actions/health-check@main
+  with:
+    URL: https://api.example.com/health
+    ATTEMPTS: 20
+    TIMEOUT_SECONDS: 10
+    DELAY_SECONDS: 15
+    JSON_FIELD: version
+    JSON_VALUE: ${{ github.sha }}
+```
+
+Plain Node with no dependencies, so there is no `dist/` to build.
 
 ---
 
