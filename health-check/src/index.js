@@ -87,6 +87,9 @@ async function tryOnce(config, clean) {
   let bodyError;
   try {
     body = await readBody(response);
+    // Without a length or chunks, the timeout closing the socket looks like the
+    // normal end of the body.
+    signal.throwIfAborted();
   } catch (error) {
     bodyError = error;
   }

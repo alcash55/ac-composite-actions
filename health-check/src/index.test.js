@@ -77,6 +77,17 @@ for (const [label, inputs] of [['with', { JSON_FIELD: 'status', JSON_VALUE: 'ok'
   });
 }
 
+// Without a length or chunks, closing the socket is what ends the body, so the
+// timeout's own close looks like a complete response.
+for (const [label, inputs] of [['without', {}], ['with', { JSON_FIELD: 'a', JSON_VALUE: 'ok' }]]) {
+  test(`the timeout covers an unframed body that hangs, ${label} a JSON check`, async (t) => {
+    const server = await serve(t, (req) => req.socket.write('HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{"a":"ok"}'));
+    const result = await check({ URL: server.url, ATTEMPTS: '2', TIMEOUT_SECONDS: '1', ...inputs });
+    assert.equal(result.status, 1, result.log);
+    assert.match(result.log, /Attempt 2 of 2 failed: no complete response within 1 seconds/);
+  });
+}
+
 test('a wrong status is reported even if its body hangs', async (t) => {
   const server = await serve(t, (req, res) => {
     res.writeHead(503);
@@ -290,7 +301,8 @@ test('fails a try whose JSON is nested too deeply, then retries', async (t) => {
   const server = await serve(t, (req, res, n) => reply(res, 200, n === 1 ? `{"a":${'['.repeat(depth)}${']'.repeat(depth)}}` : '{"a":"ok"}'));
   const result = await check({ URL: server.url, JSON_FIELD: 'a', JSON_VALUE: 'ok', ATTEMPTS: '2' });
   assert.equal(result.status, 0, result.log);
-  assert.match(result.log, /Attempt 1 of 2 failed: .*nested too deeply/);
+  // Node 26 compares it without overflowing, so the reason differs there.
+  assert.match(result.log, /Attempt 1 of 2 failed: /);
   assert.equal(result.outputs.ATTEMPTS_USED, '2');
 });
 
