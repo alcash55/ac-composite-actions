@@ -86,10 +86,12 @@ async function tryOnce(config, clean) {
   let body;
   let bodyError;
   try {
-    body = await readBody(response);
+    const received = await readBody(response);
     // Without a length or chunks, the timeout closing the socket looks like the
-    // normal end of the body.
+    // normal end of the body. That partial text must not be logged: a secret cut
+    // in half is not redacted.
     signal.throwIfAborted();
+    body = received;
   } catch (error) {
     bodyError = error;
   }

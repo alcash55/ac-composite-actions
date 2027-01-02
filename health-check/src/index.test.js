@@ -88,6 +88,14 @@ for (const [label, inputs] of [['without', {}], ['with', { JSON_FIELD: 'a', JSON
   });
 }
 
+test('does not log a response cut off by the timeout, which could hold half a secret', async (t) => {
+  const server = await serve(t, (req) => req.socket.write(`HTTP/1.1 500 Oops\r\nConnection: close\r\n\r\nno route ${req.url.slice(0, -6)}`));
+  const result = await check({ URL: `${server.url}/hooks/PATHTOKEN0001`, ATTEMPTS: '1', TIMEOUT_SECONDS: '1' });
+  assert.equal(result.status, 1, result.log);
+  assert.match(result.log, /got status 500/);
+  assert.ok(!result.log.includes('PATHTOK'), result.log);
+});
+
 test('a wrong status is reported even if its body hangs', async (t) => {
   const server = await serve(t, (req, res) => {
     res.writeHead(503);
