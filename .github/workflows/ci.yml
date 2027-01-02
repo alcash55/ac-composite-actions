@@ -38,6 +38,7 @@ jobs:
           - { dir: format-message, pm: yarn }
           - { dir: notifications, pm: bun }
           - { dir: ats-check, pm: yarn }
+          - { dir: require-secrets, pm: yarn }
 
     steps:
       - name: Checkout
@@ -147,3 +148,42 @@ jobs:
             echo "$drift"
             exit 1
           fi
+
+  # Only a real runner can show that the calling step's env: reaches the
+  # action's inner step, so this runs it through uses:.
+  require-secrets-action:
+    name: action / require-secrets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Pass with dummy values
+        id: pass
+        uses: ./require-secrets
+        with:
+          REQUIRED: API_KEY TOKEN_JSON REQUIRED
+          OPTIONAL: UNSET_HOOK
+          JSON: TOKEN_JSON
+        env:
+          API_KEY: dummy
+          TOKEN_JSON: '{"dummy":true}'
+          # Same name as an action input, which must not shadow it.
+          REQUIRED: dummy
+
+      - name: Fail with a missing name
+        id: fail
+        continue-on-error: true
+        uses: ./require-secrets
+        with:
+          REQUIRED: API_KEY NOT_SET
+        env:
+          API_KEY: dummy
+
+      - name: Check both results
+        env:
+          MISSING_OPTIONAL: ${{ steps.pass.outputs.MISSING_OPTIONAL }}
+          FAIL_OUTCOME: ${{ steps.fail.outcome }}
+        run: |
+          test "$MISSING_OPTIONAL" = '["UNSET_HOOK"]'
+          test "$FAIL_OUTCOME" = failure

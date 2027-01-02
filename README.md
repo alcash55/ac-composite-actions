@@ -16,6 +16,7 @@ action takes effect immediately for every repo that uses it.
 | [`diff`](#diff) | ✅ Ready | Lists the files changed in a pull request |
 | [`security/betterleaks`](#securitybetterleaks) | ✅ Ready | Scans PR commits or full git history for secrets |
 | [`security/bitwarden-secrets`](#securitybitwarden-secrets) | ✅ Ready | Fetches Bitwarden secrets into masked environment variables |
+| [`require-secrets`](#require-secrets) | ✅ Ready | Fails a job early and names every missing secret |
 | [`ats-check`](#ats-check) | ✅ Ready | Scores a resume PDF for ATS compatibility |
 | [`markdown-checks/spellcheck`](#markdown-checksspellcheck) | ✅ Ready | Spellchecks changed markdown with cspell |
 | [`accessibility/axe-check`](#accessibilityaxe-check) | ✅ Ready | Runs @axe-core/playwright's WCAG 2.0, 2.1 and 2.2 A/AA rules |
@@ -24,6 +25,46 @@ action takes effect immediately for every repo that uses it.
 | [`notifications/pr-comment`](#notificationspr-comment) | ✅ Ready | Upserts one PR comment per checker, found by a hidden marker |
 | [`notifications/discord-messages`](#notificationsdiscord-messages) | ✅ Ready | Sends a Discord webhook message |
 | [`format-message`](#format-message) | ✅ Ready | Formats a spellcheck result into a comment body |
+
+---
+
+## `require-secrets`
+
+Stops a job before it runs with blank credentials, and names every required
+secret that is missing. Put the secrets in the step's `env:` and list their
+names. The action never receives the whole `secrets` context.
+
+```yaml
+- uses: alcash55/ac-composite-actions/require-secrets@main
+  with:
+    REQUIRED: API_KEY TOKEN_JSON
+    OPTIONAL: DISCORD_WEBHOOK_URL
+    JSON: TOKEN_JSON
+  env:
+    API_KEY: ${{ secrets.API_KEY }}
+    TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+    DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+```
+
+| Input | Default | Description |
+|---|---|---|
+| `REQUIRED` | empty | Names that must be set. A value of only whitespace counts as missing. |
+| `OPTIONAL` | empty | Names that only warn when unset. |
+| `JSON` | empty | Names from either list whose values must parse as JSON when set. |
+
+Separate names with spaces or newlines. List at least one name in `REQUIRED` or
+`OPTIONAL`. Names starting with `REQUIRE_SECRETS_` are reserved. A name in both
+lists is required.
+
+| Output | Description |
+|---|---|
+| `MISSING_OPTIONAL` | JSON array of the unset optional names. Empty when a list or name is invalid. |
+
+The action logs names, never values. GitHub prints a step's `env:` in its log
+and masks only registered secrets, so do not pass sensitive values from `vars`
+or step outputs without masking them first.
+
+Plain Node with no dependencies, so there is no `dist/` to build.
 
 ---
 

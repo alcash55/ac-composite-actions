@@ -13,6 +13,7 @@ ac-composite-actions/
 ├── format-message/       # Format a notification message
 ├── markdown-checks/
 │   └── spellcheck/       # Spellcheck markdown diffs
+├── require-secrets/      # Fail early and name every missing secret
 ├── notifications/        # Send GitHub PR comments or Discord webhooks
 │   └── pr-comment/       # Marker-based upsert of one checker comment per PR
 ├── security/
