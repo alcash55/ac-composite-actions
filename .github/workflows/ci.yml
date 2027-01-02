@@ -39,6 +39,7 @@ jobs:
           - { dir: notifications, pm: bun }
           - { dir: ats-check, pm: yarn }
           - { dir: require-secrets, pm: yarn }
+          - { dir: health-check, pm: yarn }
 
     steps:
       - name: Checkout

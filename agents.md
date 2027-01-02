@@ -14,6 +14,7 @@ ac-composite-actions/
 ├── markdown-checks/
 │   └── spellcheck/       # Spellcheck markdown diffs
 ├── require-secrets/      # Fail early and name every missing secret
+├── health-check/         # Request a URL with retries and an optional JSON check
 ├── notifications/        # Send GitHub PR comments or Discord webhooks
 │   └── pr-comment/       # Marker-based upsert of one checker comment per PR
 ├── security/
