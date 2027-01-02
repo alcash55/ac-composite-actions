@@ -5,6 +5,10 @@ const WHOLE = /^\d+$/;
 const DECIMAL = /^\d+(\.\d+)?$/;
 const MAX_ATTEMPTS = 100;
 const MAX_SECONDS = 3600;
+// A path segment this long is hidden when a response repeats it on its own.
+// Webhook and API tokens are longer. Route words such as "health", "status"
+// and "healthz" are shorter, so messages stay readable.
+const MIN_SECRET_SEGMENT = 8;
 
 const decode = (text) => {
   try {
@@ -21,6 +25,13 @@ function parseUrl(text) {
   } catch {
     return null;
   }
+}
+
+// What a response or error could repeat from the address itself.
+function addressSecrets({ host, hostname, pathname }) {
+  const path = pathname.replace(/\/+$/, '');
+  const segments = path.split('/').filter((segment) => segment.length >= MIN_SECRET_SEGMENT);
+  return [host, hostname.replace(/^\[|\]$/g, ''), ...[path, ...segments].flatMap((part) => [part, decode(part)])];
 }
 
 // Returns the config for the run, or { error } for the first bad input.
@@ -55,9 +66,11 @@ export function parseInputs(env) {
   const path = field.split('.');
   if (field && path.includes('')) return { error: 'JSON_FIELD must be a dot path such as status or db.state.' };
 
-  // fetch rejects a URL that carries credentials, so they become a header.
-  const headers = {};
-  const secrets = [];
+  // Credentials in the URL become a header, and leave the address.
+  // Some servers reject a request without a user agent. Compression is
+  // declined because the body is read as it arrives.
+  const headers = { accept: '*/*', 'accept-encoding': 'identity', 'user-agent': 'health-check' };
+  const secrets = addressSecrets(url);
   const requestUrl = new URL(url);
   if (url.username || url.password) {
     const basic = Buffer.from(`${decode(url.username)}:${decode(url.password)}`).toString('base64');
@@ -71,14 +84,14 @@ export function parseInputs(env) {
   secrets.push(url.search.slice(1));
   for (const pair of url.search.slice(1).split('&')) {
     const raw = pair.slice(pair.indexOf('=') + 1);
-    secrets.push(raw, decode(raw));
+    // Servers that parse a query as form data read + as a space.
+    secrets.push(raw, decode(raw), decode(raw.replaceAll('+', ' ')));
   }
 
   return {
     requestUrl,
     headers,
     secrets,
-    logUrl: url.origin + url.pathname,
     attempts,
     timeoutMs,
     delayMs,

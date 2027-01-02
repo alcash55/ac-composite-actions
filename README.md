@@ -100,13 +100,15 @@ expected JSON field. A slow cold start costs a retry instead of a failed run.
 
 What the log shows:
 
-- The action logs the URL's scheme, host and path. It drops credentials and the
-  query string.
-- GitHub masks only the exact value of a secret. If `URL` comes from a secret,
-  a private host name or a token in the path stays readable in the action's
-  lines. Do not use this action where that matters.
+- The action never logs the URL. A failed request logs only its error code,
+  such as `ENOTFOUND`.
 - GitHub prints step inputs and `env:` before the action runs. A literal `URL`
-  appears there in full, credentials included.
+  appears there in full, credentials included. Pass a private one from a
+  secret.
+- A response can repeat parts of the address. The action replaces the host, the
+  path, path segments of 8 or more characters, credentials and query values with
+  `***`. A shorter segment, or a value the server rewrites some other way, stays
+  readable.
 - Each failed try with a wrong status, invalid JSON or a missing field logs the
   first 200 characters of the response. A wrong field value is logged up to 300
   characters. Do not check an address whose response holds private data.
