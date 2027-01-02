@@ -1,4 +1,6 @@
 import { appendFileSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseInputs } from './inputs.js';
 import { createLogCleaner } from './log.js';
@@ -10,12 +12,13 @@ const SNIPPET_CHARS = 200;
 async function readBody(response) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of response.body ?? []) {
+  for await (const chunk of response) {
     chunks.push(chunk);
     size += chunk.length;
     if (size > MAX_BODY_BYTES) break;
   }
-  return { text: Buffer.concat(chunks).toString('utf8'), tooLarge: size > MAX_BODY_BYTES };
+  // TextDecoder drops a byte order mark, which JSON.parse would reject.
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)), tooLarge: size > MAX_BODY_BYTES };
 }
 
 // Own properties only, so a path such as "constructor.name" is not found.
@@ -43,25 +46,42 @@ function checkJson({ text, tooLarge }, json, clean) {
   return { expected: `${name} = "${clean(json.value)}"`, got: `${name} = "${clean(field.text)}"` };
 }
 
+// Resolves with the response once its headers arrive. node:http rather than
+// fetch, which gives up on a connection after 10 seconds and on headers after
+// 300, whatever TIMEOUT_SECONDS says. It also never follows redirects, which
+// keeps a login page from passing as healthy and keeps credentials from
+// travelling to another address.
+function send(url, headers, signal) {
+  const { request } = url.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    // agent: false gives each try its own connection, so a stale one cannot
+    // fail a healthy service.
+    request(url, { headers, signal, agent: false }, resolve)
+      .on('error', reject)
+      // A protocol switch closes without a response or an error.
+      .on('close', () => reject(new Error('closed without a response')))
+      .end();
+  });
+}
+
 // One try. A single signal covers the connection, headers and body.
 async function tryOnce(config, clean) {
   const signal = AbortSignal.timeout(config.timeoutMs);
   const noAnswer = (error) => ({
     got: signal.aborted
       ? `no complete response within ${config.timeoutMs / 1000} seconds`
-      : `no response (${clean(error.cause?.code ?? error.cause?.message ?? error.message)})`,
+      // The code only: an error message can name the host or its IP address.
+      : `no response (${error.code ?? 'request failed'})`,
   });
 
   let response;
   try {
-    // Not following redirects keeps a login page from passing as healthy and
-    // keeps credentials from travelling to another address.
-    response = await fetch(config.requestUrl, { headers: config.headers, redirect: 'manual', signal });
+    response = await send(config.requestUrl, config.headers, signal);
   } catch (error) {
     return { status: '', failure: noAnswer(error) };
   }
 
-  const { status } = response;
+  const status = response.statusCode;
   let body;
   let bodyError;
   try {
@@ -88,7 +108,6 @@ async function main() {
   }
 
   const clean = createLogCleaner(config.secrets);
-  const url = clean(config.logUrl);
   const expectation = `status ${config.expectedStatus}`
     + (config.json ? ` and ${clean(config.json.field)} = "${clean(config.json.value)}"` : '');
   const started = Date.now();
@@ -110,10 +129,10 @@ async function main() {
   const tries = `${used} ${used === 1 ? 'attempt' : 'attempts'}`;
   appendFileSync(process.env.GITHUB_OUTPUT, `STATUS=${result.status}\nATTEMPTS_USED=${used}\nDURATION_MS=${Date.now() - started}\n`);
   if (result.failure) {
-    console.log(`::error::Health check failed for ${url} after ${tries}. Expected ${expectation}, got ${result.failure.got}.`);
+    console.log(`::error::Health check failed after ${tries}. Expected ${expectation}, got ${result.failure.got}.`);
     process.exitCode = 1;
   } else {
-    console.log(`Healthy after ${tries}: ${url} returned status ${result.status}.`);
+    console.log(`Healthy after ${tries}: status ${result.status}.`);
   }
 }
 

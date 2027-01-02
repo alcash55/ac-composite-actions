@@ -4,7 +4,7 @@ description: >
   schedules and post-deploy checks.
 inputs:
   URL:
-    description: http or https address to request. Redirects are not followed.
+    description: http or https address to request. Redirects are not followed, and the action never logs it.
     required: true
   ATTEMPTS:
     description: Total tries, from 1 to 100.

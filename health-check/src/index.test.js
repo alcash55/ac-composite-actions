@@ -6,48 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-
-const entry = fileURLToPath(new URL('./index.js', import.meta.url));
-
-// A local server whose handler sees the 1-based request number.
-async function serve(t, handler) {
-  const requests = [];
-  const server = createServer((req, res) => {
-    requests.push(req);
-    handler(req, res, requests.length);
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  return { url: `http://127.0.0.1:${server.address().port}`, requests };
-}
-
-const reply = (res, status, body = '', headers = {}) => res.writeHead(status, headers).end(body);
-
-// Dummy userinfo is assembled so the secret scan does not read it as a credential.
-const userinfo = (user, password) => `${[user, password].join(':')}@`;
-
-// Runs the entry point as the action's step does. The kill timeout is what
-// catches a wait that should not happen.
-async function check(inputs, killAfterMs = 15_000) {
-  const dir = mkdtempSync(join(tmpdir(), 'health-check-'));
-  const output = join(dir, 'output');
-  writeFileSync(output, '');
-  const env = { GITHUB_OUTPUT: output };
-  for (const [name, value] of Object.entries({ DELAY_SECONDS: '0.01', TIMEOUT_SECONDS: '5', ...inputs })) {
-    env[`HEALTH_CHECK_${name}`] = value;
-  }
-  const child = spawn(process.execPath, [entry], { env, timeout: killAfterMs });
-  let log = '';
-  child.stdout.on('data', (chunk) => { log += chunk; });
-  child.stderr.on('data', (chunk) => { log += chunk; });
-  const status = await new Promise((resolve) => child.on('close', resolve));
-  const outputs = Object.fromEntries(readFileSync(output, 'utf8').split('\n').filter(Boolean).map((line) => line.split('=')));
-  rmSync(dir, { recursive: true, force: true });
-  return { status, log, outputs };
-}
+import { gzipSync } from 'node:zlib';
+import { check, reply, serve, userinfo } from './test-helpers.js';
 
 test('recovers on a later try and reports the outputs', async (t) => {
   const server = await serve(t, (req, res, n) => reply(res, n < 3 ? 503 : 200, 'starting'));
@@ -81,7 +41,7 @@ test('the final error gives the expected and actual status', async (t) => {
   assert.equal(result.status, 1, result.log);
   assert.equal(server.requests.length, 2);
   assert.equal(result.outputs.STATUS, '500');
-  assert.match(result.log, /^::error::Health check failed for .*Expected status 204, got status 500\.?/m);
+  assert.match(result.log, /^::error::Health check failed after 2 attempts\. Expected status 204, got status 500\./m);
 });
 
 test('retries a refused connection and names the cause', async (t) => {
@@ -195,7 +155,7 @@ test('sends URL credentials and query but never logs them', async (t) => {
   for (const leak of ['us3r', 'w0rd', 'q-secret', 'b-secret', 'tok-123456', server.requests[0].headers.authorization.slice(6)]) {
     assert.ok(!result.log.includes(leak), `log contains ${leak}:\n${result.log}`);
   }
-  assert.match(result.log, /for http:\/\/127\.0\.0\.1:\d+\/health after 2 attempts/);
+  assert.match(result.log, /^::error::Health check failed after 2 attempts\./m);
 });
 
 test('shortens response text and stops it from issuing workflow commands', async (t) => {
@@ -285,4 +245,77 @@ test('drops credentials and queries from every URL in response text', async (t) 
   const server = await serve(t, (req, res) => reply(res, 500, body));
   const result = await check({ URL: server.url, ATTEMPTS: '1' });
   assert.match(result.log, /Response: a http:\/\/h\.test\/x HTTPS:\/\/h\.test b http:\/\/h\.test\/r\/http:\/\/i\.test\/y c http:\/\/h\.test\/$/m);
+});
+
+test('never puts the URL, its host or its path in its own lines', async (t) => {
+  const server = await serve(t, (req, res, n) => reply(res, n === 1 ? 500 : 200));
+  const result = await check({ URL: `${server.url}/hooks/PATHTOKEN123` });
+  assert.equal(result.status, 0, result.log);
+  assert.match(result.log, /^Healthy after 2 attempts: status 200\.$/m);
+  assert.ok(!/127\.0\.0\.1|hooks|PATHTOKEN/.test(result.log), result.log);
+});
+
+test('redacts the path and its long segments from response text, raw and decoded', async (t) => {
+  const server = await serve(t, (req, res) => reply(res, 500,
+    `Cannot GET ${req.url} | ${decodeURIComponent(req.url)} | token PATHTOKEN123 | key sp%20ced-key-9 / sp ced-key-9 | health ok | host ${req.headers.host}`));
+  const result = await check({ URL: `${server.url}/hooks/PATHTOKEN123/sp%20ced-key-9/health`, ATTEMPTS: '1' });
+  assert.ok(!/PATHTOKEN|ced-key|127\.0\.0\.1|\/hooks/.test(result.log), result.log);
+  assert.match(result.log, /health ok/);
+});
+
+test('names only the error code when the request fails, not the host', async () => {
+  // .invalid never resolves, so no request leaves the machine.
+  const result = await check({ URL: 'http://private-host.invalid/', ATTEMPTS: '1' });
+  assert.match(result.log, /no response \((ENOTFOUND|EAI_AGAIN)\)/);
+  assert.ok(!result.log.includes('private-host'), result.log);
+});
+
+test('redacts a query value echoed with + read as a space', async (t) => {
+  const server = await serve(t, (req, res) =>
+    reply(res, 500, `bad token ${new URL(req.url, 'http://x').searchParams.get('token')}`));
+  const result = await check({ URL: `${server.url}/?token=abc+def/SECRET==`, ATTEMPTS: '1' });
+  assert.match(result.log, /bad token \*\*\*/);
+  assert.ok(!result.log.includes('SECRET'), result.log);
+});
+
+test('accepts JSON that starts with a byte order mark', async (t) => {
+  const server = await serve(t, (req, res) => reply(res, 200, '\ufeff{"status":"ok"}'));
+  const result = await check({ URL: server.url, ATTEMPTS: '1', JSON_FIELD: 'status', JSON_VALUE: 'ok' });
+  assert.equal(result.status, 0, result.log);
+});
+
+// The guards below hold what fetch did for free.
+test('asks for an uncompressed body and identifies itself', async (t) => {
+  const server = await serve(t, (req, res) => {
+    const zip = /gzip|br/.test(req.headers['accept-encoding'] ?? '');
+    const body = '{"status":"ok"}';
+    reply(res, 200, zip ? gzipSync(body) : body, zip ? { 'content-encoding': 'gzip' } : {});
+  });
+  const result = await check({ URL: server.url, ATTEMPTS: '1', JSON_FIELD: 'status', JSON_VALUE: 'ok' });
+  assert.equal(result.status, 0, result.log);
+  assert.equal(server.requests[0].headers['accept-encoding'], 'identity');
+  assert.equal(server.requests[0].headers['user-agent'], 'health-check');
+});
+
+test('opens a new connection for each try', async (t) => {
+  const server = await serve(t, (req, res, n) => reply(res, n < 3 ? 503 : 200));
+  const result = await check({ URL: server.url });
+  assert.equal(result.status, 0, result.log);
+  assert.equal(new Set(server.requests.map((req) => req.socket)).size, 3);
+});
+
+test('requests an IPv6 address', async (t) => {
+  const server = createServer((req, res) => reply(res, 200));
+  await new Promise((resolve) => server.listen(0, '::1', resolve));
+  t.after(() => server.close());
+  const result = await check({ URL: `http://[::1]:${server.address().port}/`, ATTEMPTS: '1' });
+  assert.equal(result.status, 0, result.log);
+});
+
+test('fails a try that switches protocols', async (t) => {
+  const server = await serve(t, () => {});
+  server.raw.on('request', (req) => req.socket.end('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n'));
+  const result = await check({ URL: server.url, ATTEMPTS: '1' });
+  assert.equal(result.status, 1, result.log);
+  assert.match(result.log, /^::error::Health check failed/m);
 });
