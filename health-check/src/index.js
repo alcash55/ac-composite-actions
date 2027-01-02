@@ -33,14 +33,15 @@ function lookup(value, path) {
 // Returns null when the body passes, else what was wrong with it.
 function checkJson({ text, tooLarge }, json, clean) {
   if (tooLarge) return { got: 'a response larger than 1 MiB' };
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    return { got: 'a response that is not valid JSON', body: text };
-  }
   const name = clean(json.field);
-  const field = lookup(data, json.path);
+  let field;
+  try {
+    field = lookup(JSON.parse(text), json.path);
+  } catch (error) {
+    // JSON.parse accepts nesting that overflows the stack in JSON.stringify.
+    const problem = error instanceof RangeError ? 'nested too deeply to compare' : 'not valid JSON';
+    return { got: `a response that is ${problem}`, body: text };
+  }
   if (!field.found) return { got: `a response where ${name} is missing`, body: text };
   if (field.text === json.value) return null;
   return { expected: `${name} = "${clean(json.value)}"`, got: `${name} = "${clean(field.text)}"` };

@@ -285,6 +285,15 @@ test('accepts JSON that starts with a byte order mark', async (t) => {
 });
 
 // The guards below hold what fetch did for free.
+test('fails a try whose JSON is nested too deeply, then retries', async (t) => {
+  const depth = 500_000;
+  const server = await serve(t, (req, res, n) => reply(res, 200, n === 1 ? `{"a":${'['.repeat(depth)}${']'.repeat(depth)}}` : '{"a":"ok"}'));
+  const result = await check({ URL: server.url, JSON_FIELD: 'a', JSON_VALUE: 'ok', ATTEMPTS: '2' });
+  assert.equal(result.status, 0, result.log);
+  assert.match(result.log, /Attempt 1 of 2 failed: .*nested too deeply/);
+  assert.equal(result.outputs.ATTEMPTS_USED, '2');
+});
+
 test('asks for an uncompressed body and identifies itself', async (t) => {
   const server = await serve(t, (req, res) => {
     const zip = /gzip|br/.test(req.headers['accept-encoding'] ?? '');

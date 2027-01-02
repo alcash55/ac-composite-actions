@@ -1110,6 +1110,9 @@ Bun needs 1.1.35 or newer. 1.1.34 accepts both flags, writes nothing and exits 0
 for it. Keep Bun's exit code: if you pipe `bun test` into `tee`, set `shell: bash` or
 `set -o pipefail`. A `MIN_TESTS` close to your real test count also catches a lost file.
 
+**pytest leaves unfinished tests out of the report when a run is interrupted.** The tests that
+finished still count, so the report can look healthy. Keep pytest's exit code the same way.
+
 ### Inputs
 
 | Input | Default | Description |
