@@ -1,0 +1,51 @@
+name: Health check
+description: >
+  Requests a URL with retries and can check one JSON field. For keep-warm
+  schedules and post-deploy checks.
+inputs:
+  URL:
+    description: http or https address to request. Redirects are not followed, and the action never logs it.
+    required: true
+  ATTEMPTS:
+    description: Total tries, from 1 to 100.
+    default: "3"
+  TIMEOUT_SECONDS:
+    description: Limit for each try, including reading the body.
+    default: "90"
+  DELAY_SECONDS:
+    description: Wait between tries.
+    default: "10"
+  EXPECTED_STATUS:
+    description: Status code that counts as healthy.
+    default: "200"
+  JSON_FIELD:
+    description: Dot path to a field in the response, such as status or db.state.
+    default: ""
+  JSON_VALUE:
+    description: Text the field must equal. Required with JSON_FIELD.
+    default: ""
+outputs:
+  STATUS:
+    description: Status code of the last try. Empty if it got no response.
+    value: ${{ steps.check.outputs.STATUS }}
+  ATTEMPTS_USED:
+    description: Number of tries made.
+    value: ${{ steps.check.outputs.ATTEMPTS_USED }}
+  DURATION_MS:
+    description: Total time in milliseconds, including waits.
+    value: ${{ steps.check.outputs.DURATION_MS }}
+runs:
+  using: composite
+  steps:
+    - name: Check health
+      id: check
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/src/index.js"
+      env:
+        HEALTH_CHECK_URL: ${{ inputs.URL }}
+        HEALTH_CHECK_ATTEMPTS: ${{ inputs.ATTEMPTS }}
+        HEALTH_CHECK_TIMEOUT_SECONDS: ${{ inputs.TIMEOUT_SECONDS }}
+        HEALTH_CHECK_DELAY_SECONDS: ${{ inputs.DELAY_SECONDS }}
+        HEALTH_CHECK_EXPECTED_STATUS: ${{ inputs.EXPECTED_STATUS }}
+        HEALTH_CHECK_JSON_FIELD: ${{ inputs.JSON_FIELD }}
+        HEALTH_CHECK_JSON_VALUE: ${{ inputs.JSON_VALUE }}

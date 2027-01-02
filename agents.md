@@ -13,11 +13,15 @@ ac-composite-actions/
 ├── format-message/       # Format a notification message
 ├── markdown-checks/
 │   └── spellcheck/       # Spellcheck markdown diffs
+├── require-secrets/      # Fail early and name every missing secret
+├── health-check/         # Request a URL with retries and an optional JSON check
 ├── notifications/        # Send GitHub PR comments or Discord webhooks
 │   └── pr-comment/       # Marker-based upsert of one checker comment per PR
 ├── security/
 │   ├── betterleaks/      # Secret scan over PR commits or full history
 │   └── bitwarden-secrets/ # Fetch secrets from Bitwarden Secrets Manager (free plan)
+├── workflow-watchdog/    # Alert Discord when a scheduled workflow stops succeeding
+├── test-guard/           # Fail on skipped, missing or failed tests in a JUnit report
 ├── .github/
 │   └── workflows/
 │       ├── resume-analysis.yml      # Reusable: diff + spellcheck + ATS check + notify

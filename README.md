@@ -16,6 +16,8 @@ action takes effect immediately for every repo that uses it.
 | [`diff`](#diff) | ✅ Ready | Lists the files changed in a pull request |
 | [`security/betterleaks`](#securitybetterleaks) | ✅ Ready | Scans PR commits or full git history for secrets |
 | [`security/bitwarden-secrets`](#securitybitwarden-secrets) | ✅ Ready | Fetches Bitwarden secrets into masked environment variables |
+| [`require-secrets`](#require-secrets) | ✅ Ready | Fails a job early and names every missing secret |
+| [`health-check`](#health-check) | ✅ Ready | Requests a URL with retries and an optional JSON field check |
 | [`ats-check`](#ats-check) | ✅ Ready | Scores a resume PDF for ATS compatibility |
 | [`markdown-checks/spellcheck`](#markdown-checksspellcheck) | ✅ Ready | Spellchecks changed markdown with cspell |
 | [`accessibility/axe-check`](#accessibilityaxe-check) | ✅ Ready | Runs @axe-core/playwright's WCAG 2.0, 2.1 and 2.2 A/AA rules |
@@ -24,6 +26,125 @@ action takes effect immediately for every repo that uses it.
 | [`notifications/pr-comment`](#notificationspr-comment) | ✅ Ready | Upserts one PR comment per checker, found by a hidden marker |
 | [`notifications/discord-messages`](#notificationsdiscord-messages) | ✅ Ready | Sends a Discord webhook message |
 | [`format-message`](#format-message) | ✅ Ready | Formats a spellcheck result into a comment body |
+| [`workflow-watchdog`](#workflow-watchdog) | ✅ Ready | Alerts Discord when a scheduled workflow stops succeeding |
+| [`test-guard`](#test-guard) | ✅ Ready | Fails CI when a test report shows skipped, missing or failed tests |
+
+---
+
+## `require-secrets`
+
+Stops a job before it runs with blank credentials, and names every required
+secret that is missing. Put the secrets in the step's `env:` and list their
+names. The action never receives the whole `secrets` context.
+
+```yaml
+- uses: alcash55/ac-composite-actions/require-secrets@main
+  with:
+    REQUIRED: API_KEY TOKEN_JSON
+    OPTIONAL: DISCORD_WEBHOOK_URL
+    JSON: TOKEN_JSON
+  env:
+    API_KEY: ${{ secrets.API_KEY }}
+    TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+    DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+```
+
+| Input | Default | Description |
+|---|---|---|
+| `REQUIRED` | empty | Names that must be set. A value of only whitespace counts as missing. |
+| `OPTIONAL` | empty | Names that only warn when unset. |
+| `JSON` | empty | Names from either list whose values must parse as JSON when set. |
+
+Separate names with spaces or newlines. List at least one name in `REQUIRED` or
+`OPTIONAL`. Names starting with `REQUIRE_SECRETS_` are reserved. A name in both
+lists is required.
+
+| Output | Description |
+|---|---|
+| `MISSING_OPTIONAL` | JSON array of the unset optional names. Empty when a list or name is invalid. |
+
+The action logs names, never values. GitHub prints a step's `env:` in its log
+and masks only registered secrets, so do not pass sensitive values from `vars`
+or step outputs without masking them first.
+
+Plain Node with no dependencies, so there is no `dist/` to build.
+
+---
+
+## `health-check`
+
+Requests a URL, retrying until it gets the expected status and, if asked, the
+expected JSON field. A slow cold start costs a retry instead of a failed run.
+
+| Input | Default | Description |
+|---|---|---|
+| `URL` | required | `http` or `https` address to request. |
+| `ATTEMPTS` | `3` | Total tries, from 1 to 100. |
+| `TIMEOUT_SECONDS` | `90` | Limit for each try, including reading the body. Up to 3600. |
+| `DELAY_SECONDS` | `10` | Wait between tries. No wait after the last one. Up to 3600. |
+| `EXPECTED_STATUS` | `200` | Status code that counts as healthy. |
+| `JSON_FIELD` | empty | Dot path to a field in the response, such as `status` or `db.state`. |
+| `JSON_VALUE` | empty | Text the field must equal. Required with `JSON_FIELD`. |
+
+| Output | Description |
+|---|---|
+| `STATUS` | Status code of the last try. Empty if it got no response. |
+| `ATTEMPTS_USED` | Number of tries made. |
+| `DURATION_MS` | Total time, including waits. |
+
+- Redirects are not followed. The check sees the `301` or `302`, so point `URL`
+  at the final address or set `EXPECTED_STATUS`. This stops a login page from
+  passing as healthy.
+- Numbers, booleans, `null`, objects and arrays compare as their compact JSON
+  text, so `JSON_VALUE: "true"` matches `true`. A missing field fails the try.
+- A JSON check fails on a response larger than 1 MiB.
+- `user:password@` in `URL` is sent as Basic auth.
+
+What the log shows:
+
+- The action never logs the URL. A failed request logs only its error code,
+  such as `ENOTFOUND`.
+- GitHub prints step inputs and `env:` before the action runs. A literal `URL`
+  appears there in full, credentials included. Pass a private one from a
+  secret.
+- A response can repeat parts of the address. The action replaces the host, the
+  path, path segments of 8 or more characters, credentials and query values with
+  `***`. A shorter segment, or a value the server rewrites some other way, stays
+  readable.
+- Each failed try with a wrong status, invalid JSON or a missing field logs the
+  first 200 characters of the response. A wrong field value is logged up to 300
+  characters. Do not check an address whose response holds private data.
+
+Keep a service warm:
+
+```yaml
+name: Keep warm
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: alcash55/ac-composite-actions/health-check@main
+        with:
+          URL: https://api.example.com/health
+```
+
+Check a deploy, here waiting until the new commit is the one serving:
+
+```yaml
+- uses: alcash55/ac-composite-actions/health-check@main
+  with:
+    URL: https://api.example.com/health
+    ATTEMPTS: 20
+    TIMEOUT_SECONDS: 10
+    DELAY_SECONDS: 15
+    JSON_FIELD: version
+    JSON_VALUE: ${{ github.sha }}
+```
+
+Plain Node with no dependencies, so there is no `dist/` to build.
 
 ---
 
@@ -882,6 +1003,147 @@ yarn test
 
 ---
 
+## `workflow-watchdog`
+
+Alerts Discord when a scheduled workflow has not succeeded within its time limit. A notification
+step inside a job cannot report a job GitHub never started, such as one refused over a spending
+limit or a schedule that was disabled. This runs on its own schedule, so it catches those.
+
+Only successful `schedule` runs on the target's default branch count, so a manual run does not hide
+a broken schedule. A target that cannot be read is reported as unknown. Nothing is sent when every
+target is healthy. An overdue target is reported again on every run until it succeeds.
+
+### Inputs
+
+| Input | Required | Description |
+|---|---|---|
+| `TARGETS` | yes | One target per line: `owner/repo workflow-file.yml max-age-hours`. Blank lines and `#` comments are ignored |
+| `GH_TOKEN` | yes | Token with Actions read access to every target |
+| `DISCORD_WEBHOOK_URL` | yes | Where alerts go |
+
+### Outputs
+
+| Output | Description |
+|---|---|
+| `OVERDUE_COUNT` | Targets past their limit or never successful |
+| `UNKNOWN_COUNT` | Targets that could not be checked, including malformed lines |
+
+The step fails on unknown targets, malformed or empty `TARGETS`, and undelivered messages. It
+passes when overdue targets were reported.
+
+Logs name targets by position only ("target 2"). Repo names, workflow names and run links appear in
+the Discord message. Pass all three inputs from secrets: GitHub prints a step's inputs in the log
+and masks only secret values.
+
+### Choosing a limit
+
+Use the workflow's interval plus a few hours, because GitHub often starts schedules late. 30 hours
+suits a daily workflow and 180 a weekly one. The watchdog runs once a day, so an alert can arrive up
+to 24 hours after the limit passes.
+
+### Create the token
+
+1. Open [new fine-grained token](https://github.com/settings/personal-access-tokens/new).
+2. Set the resource owner to the account that owns the targets, and set an expiration date.
+3. Under repository access, choose only the watched repositories.
+4. Under repository permissions, set **Actions** to **Read-only**. GitHub adds Metadata read.
+5. Generate the token and store it as a secret. When it expires, every target reads as unknown.
+
+A fine-grained token covers one owner. Targets under a second owner need a second watchdog job.
+
+### Example usage
+
+```yaml
+- uses: alcash55/ac-composite-actions/workflow-watchdog@main
+  with:
+    TARGETS: ${{ secrets.WATCHDOG_TARGETS }}
+    GH_TOKEN: ${{ secrets.WATCHDOG_GH_TOKEN }}
+    DISCORD_WEBHOOK_URL: ${{ secrets.WATCHDOG_DISCORD_WEBHOOK_URL }}
+```
+
+[`.github/workflows/workflow-watchdog.yml`](./.github/workflows/workflow-watchdog.yml) runs it daily
+for this repo. It needs those three secrets and the repository variable `WATCHDOG_ENABLED` set to
+`true`. GitHub disables schedules in a public repository after 60 days without activity, which
+would stop the watchdog too.
+
+### Tests
+
+```bash
+cd workflow-watchdog
+yarn
+yarn test
+yarn build
+```
+
+Tests use an injected `fetch` and a local stub server. No request leaves the machine.
+
+---
+
+## `test-guard`
+
+Reads a JUnit XML report and fails the step when too many tests were skipped, too few ran, any
+test failed, or there is no readable report. A suite that skips itself because a service is
+missing still exits 0. This catches that.
+
+```yaml
+- run: npx vitest run --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml
+- uses: alcash55/ac-composite-actions/test-guard@main
+  if: ${{ !cancelled() }}
+  with:
+    REPORT_PATH: reports/junit.xml
+    MAX_SKIPPED: "2"
+    MIN_TESTS: "40"
+```
+
+### Writing the report
+
+| Runner | Command |
+|---|---|
+| Vitest | `npx vitest run --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml` |
+| Bun | `mkdir -p reports && bun test --reporter=junit --reporter-outfile=reports/junit.xml` |
+| pytest | `pytest --junitxml=reports/junit.xml` |
+
+Bun needs 1.1.35 or newer. 1.1.34 accepts both flags, writes nothing and exits 0. Keep the
+`mkdir -p`: Bun 1.4.2 does not create the directory, and it exits 0 when it cannot write the report.
+
+**Bun leaves a test file that fails to load out of the report.** The report then shows no failure
+for it. Keep Bun's exit code: if you pipe `bun test` into `tee`, set `shell: bash` or
+`set -o pipefail`. A `MIN_TESTS` close to your real test count also catches a lost file.
+
+**pytest leaves unfinished tests out of the report when a run is interrupted.** The tests that
+finished still count, so the report can look healthy. Keep pytest's exit code the same way.
+
+### Inputs
+
+| Input | Default | Description |
+|---|---|---|
+| `REPORT_PATH` | required | JUnit XML file, relative to the workspace. It must resolve inside the workspace. |
+| `MAX_SKIPPED` | `0` | Most skipped tests allowed. |
+| `MIN_TESTS` | `1` | Fewest tests that must have run, not counting skipped ones. |
+
+### Outputs
+
+`TOTAL`, `SKIPPED`, `EXECUTED` and `FAILED`. They are set whenever the report could be read,
+including when a limit fails the step.
+
+### What counts
+
+- Counts come from `<testcase>` elements, so nested suites count once.
+- A `<testcase>` with no name, class name or result is not a test. pytest writes one when a run is
+  interrupted before any test finishes.
+- `todo` tests and pytest `xfail` tests are written as skipped, so they count against `MAX_SKIPPED`.
+- A `<failure>` or `<error>` fails the step, inside a test case or on a suite.
+- Each runner adds its own entries for broken hooks or files, so `TOTAL` can differ between runners.
+- The failure message and job summary list up to 20 names.
+
+### Fixtures
+
+`test-guard/fixtures/` holds unedited runner output apart from two changes: absolute paths are
+removed and hostnames are `localhost`. Recorded with Vitest 5.1.2 (Node 22.22.2), Bun 1.4.2 and
+pytest 9.2.0 (Python 3.13.18).
+
+---
+
 ## PR comments from checker actions
 
 `markdown-checks/spellcheck`, `accessibility/axe-check`, `lighthouse`, and `ats-check` comment on
@@ -1209,7 +1471,8 @@ out rather than wired in to fail (see the comments in `ci.yml` for which ones an
 ### Bundled `dist/`
 
 `diff`, `ats-check`, `format-message`, `notifications`, `security/betterleaks`,
-`security/bitwarden-secrets`, `lighthouse`, and `accessibility/axe-check` without `BASE_URL` run from a
+`security/bitwarden-secrets`, `workflow-watchdog`, `test-guard`, `lighthouse`, and
+`accessibility/axe-check` without `BASE_URL` run from a
 committed `dist/` bundle instead of installing at invocation
 time — [`esbuild`](https://esbuild.github.io/) inlines each action's dependencies into one file, so
 those runs install nothing. `lighthouse` still installs `playwright` for its browser. Each bundled action's

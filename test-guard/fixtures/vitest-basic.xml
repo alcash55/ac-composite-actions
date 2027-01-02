@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="3" failures="0" errors="0" time="0.003829476">
+    <testsuite name="basic.test.js" timestamp="2027-01-02T10:05:40.514Z" hostname="localhost" tests="3" failures="0" errors="0" skipped="1" time="0.003829476">
+        <testcase classname="basic.test.js" name="outer &gt; passes" time="0.00188852">
+        </testcase>
+        <testcase classname="basic.test.js" name="outer &gt; inner &gt; is skipped" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="basic.test.js" name="outer &gt; inner &gt; also passes" time="0.000320225">
+        </testcase>
+    </testsuite>
+</testsuites>
