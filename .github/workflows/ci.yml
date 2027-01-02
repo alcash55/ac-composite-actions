@@ -38,6 +38,7 @@ jobs:
           - { dir: format-message, pm: yarn }
           - { dir: notifications, pm: bun }
           - { dir: ats-check, pm: yarn }
+          - { dir: workflow-watchdog, pm: yarn }
 
     steps:
       - name: Checkout
@@ -107,6 +108,7 @@ jobs:
           - { dir: security/betterleaks, pm: yarn }
           - { dir: security/bitwarden-secrets, pm: yarn }
           - { dir: ats-check, pm: yarn }
+          - { dir: workflow-watchdog, pm: yarn }
           - { dir: format-message, pm: yarn }
           - { dir: accessibility/axe-check, pm: yarn }
           - { dir: lighthouse, pm: yarn }
