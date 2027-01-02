@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 // This repo's run logs are public and some targets are private. Nothing that goes to `log`
 // or `errors` may contain a target name, URL, token or response text. Refer to targets by
@@ -199,6 +200,8 @@ async function main() {
   if (errors.length) core.setFailed(errors.join(' '));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Real paths on both sides. Through a symlinked action directory the two spellings differ, and
+// a mismatch would skip main and pass the step without checking anything.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   main().catch(() => core.setFailed('workflow-watchdog crashed. The error is withheld because logs are public.'));
 }

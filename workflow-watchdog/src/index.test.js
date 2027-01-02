@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -310,3 +310,17 @@ for (const entry of ['./index.js', '../dist/index.js']) {
     }
   });
 }
+
+// Node resolves symlinks for the module it loads but not for argv[1].
+test('the built action still runs when its directory is a symlink', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'watchdog-link-'));
+  const link = join(dir, 'action');
+  symlinkSync(fileURLToPath(new URL('..', import.meta.url)), link, 'dir');
+  const child = spawn(process.execPath, [join(link, 'dist/index.js')], { env: { TARGETS: '' } });
+  let log = '';
+  child.stdout.on('data', (d) => { log += d; });
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  rmSync(dir, { recursive: true, force: true });
+  assert.equal(code, 1, `expected exit 1 for empty TARGETS via a symlink, got ${code}: ${JSON.stringify(log)}`);
+  assert.match(log, /TARGETS is empty/);
+});
